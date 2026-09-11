@@ -63,10 +63,15 @@ pincode
 Commandes disponibles dans l’interface :
 
 - `/new` : repartir sur une nouvelle session pour ce projet ;
+- `/model` : charger les modèles disponibles avec votre forfait ;
+- `/model 2` ou `/model Rabbit Fast` : choisir un modèle ;
+- `/model auto` : laisser PinAI choisir automatiquement ;
+- `/effort rapide`, `/effort équilibré` ou `/effort approfondi` : régler la profondeur de réflexion ;
 - `/mode read-only` : inspection uniquement ;
 - `/mode workspace` : modifications du projet, confirmations pour les commandes sensibles ;
 - `/mode autonomous` : moins de confirmations, mais les commandes destructives restent bloquées ;
 - `/quit` : quitter ;
+- `/whoami`, `/status`, `/clear` et `/help` : compte, état, nettoyage et aide ;
 - `Ctrl+C` : arrêter la génération en cours, puis quitter si rien ne tourne.
 
 Commandes du programme :

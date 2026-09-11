@@ -26,6 +26,11 @@ async function main() {
     const profile = await new PinAiClient(config).profile();
     process.stdout.write(`${profile.name || profile.email} <${profile.email}>\n`); return;
   }
+  if (command === "models") {
+    const models = await new PinAiClient(config).models();
+    process.stdout.write(`${models.map((model, index) => `${index + 1}. ${model.name}${model.isDefault ? " (par défaut)" : ""}`).join("\n")}\n`);
+    return;
+  }
   if (command === "help" || command === "--help" || command === "-h") { help(); return; }
 
   const modeValue = valueAfter(args, "--mode") || "workspace";
@@ -40,7 +45,7 @@ function valueAfter(args: string[], key: string) {
 }
 
 function help() {
-  process.stdout.write(`PinCode — l'agent de programmation PinAI\n\nUtilisation :\n  pincode login [--url https://ai.pinstudio.ch]\n  pincode [--cwd chemin] [--mode workspace]\n  pincode whoami\n  pincode logout\n\nModes : read-only, workspace, autonomous\n`);
+  process.stdout.write(`PinCode — l'agent de programmation PinAI\n\nUtilisation :\n  pincode login [--url https://ai.pinstudio.ch]\n  pincode [--cwd chemin] [--mode workspace]\n  pincode models\n  pincode whoami\n  pincode logout\n\nDans PinCode : /model, /effort, /mode, /whoami, /status, /new, /clear, /help, /quit\nModes : read-only, workspace, autonomous\n`);
 }
 
 main().catch((error) => { process.stderr.write(`${error instanceof Error ? error.message : "Erreur PinCode"}\n`); process.exitCode = 1; });

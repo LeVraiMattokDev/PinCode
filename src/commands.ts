@@ -1,0 +1,50 @@
+import type { PinAiModel } from "./client.js";
+import type { ResponseEffort } from "./client.js";
+
+export const commandHelp = [
+  "/model — voir les modèles disponibles",
+  "/model <numéro ou nom> — choisir un modèle",
+  "/model auto — revenir au choix automatique",
+  "/effort <rapide|équilibré|approfondi> — régler la profondeur",
+  "/mode <read-only|workspace|autonomous> — changer les permissions",
+  "/whoami — afficher le compte PinAI connecté",
+  "/status — afficher le projet, le modèle et le mode actifs",
+  "/new — commencer une nouvelle session",
+  "/clear — nettoyer l'écran sans effacer la session",
+  "/quit — quitter PinCode",
+].join("\n");
+
+export const effortLabels: Record<ResponseEffort, string> = {
+  auto: "Automatique",
+  minimal: "Minimal",
+  low: "Rapide",
+  medium: "Équilibré",
+  high: "Approfondi",
+};
+
+export function effortSelection(value: string): ResponseEffort | undefined {
+  const normalized = value.trim().toLocaleLowerCase("fr").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const aliases: Record<string, ResponseEffort> = {
+    auto: "auto", automatique: "auto", minimal: "minimal",
+    low: "low", rapide: "low", fast: "low",
+    medium: "medium", equilibre: "medium", balanced: "medium",
+    high: "high", approfondi: "high", deep: "high",
+  };
+  return aliases[normalized];
+}
+
+export function modelSelection(models: PinAiModel[], query: string): PinAiModel | null | undefined {
+  const wanted = query.trim();
+  if (["auto", "automatic", "automatique", "0"].includes(wanted.toLowerCase())) return null;
+  const number = Number.parseInt(wanted, 10);
+  if (String(number) === wanted && number >= 1) return models[number - 1];
+  return models.find((model) => model.id === wanted || model.name.toLocaleLowerCase("fr") === wanted.toLocaleLowerCase("fr"));
+}
+
+export function modelsText(models: PinAiModel[], activeId: string | null) {
+  const rows = [
+    `0. Automatique${activeId === null ? "  ✓ actif" : ""}`,
+    ...models.map((model, index) => `${index + 1}. ${model.name}${model.isDefault ? "  · par défaut" : ""}${model.id === activeId ? "  ✓ actif" : ""}${model.description ? `\n   ${model.description}` : ""}`),
+  ];
+  return `Modèles disponibles avec votre forfait :\n${rows.join("\n")}\n\nChoisissez avec /model <numéro>, par exemple /model 1.`;
+}

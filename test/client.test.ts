@@ -17,7 +17,7 @@ test("le client transmet la conversation et les instructions avec OAuth", async 
     { role: "user", content: "Inspecte le projet" },
     { role: "assistant", content: "Je regarde." },
     { role: "user", content: "Continue" },
-  ], "Reste dans le workspace");
+  ], "Reste dans le workspace", undefined, "rabbit-fast", "high");
   assert.equal(result.text, "Terminé");
   assert.equal(result.remainingPercent, 73);
   assert.deepEqual(requestBody?.input, [
@@ -26,10 +26,28 @@ test("le client transmet la conversation et les instructions avec OAuth", async 
     { role: "user", content: "Continue" },
   ]);
   assert.equal(requestBody?.instructions, "Reste dans le workspace");
+  assert.equal(requestBody?.assistant_id, "rabbit-fast");
+  assert.equal(requestBody?.effort, "high");
 });
 
 test("une limite atteinte est expliquée sans exposer les tokens", async () => {
   globalThis.fetch = async () => Response.json({ error: { message: "quota" } }, { status: 402 });
   const client = new PinAiClient({ baseUrl: "https://ai.example", clientId: "pincode-cli" }, async () => "oauth-test");
   await assert.rejects(() => client.respond([{ role: "user", content: "Continue" }], "Instructions"), /limite d'utilisation/);
+});
+
+test("la liste des modèles vient de PinAI et conserve le modèle par défaut", async () => {
+  globalThis.fetch = async (input, init) => {
+    assert.equal(new URL(String(input)).pathname, "/api/v1/models");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer oauth-test");
+    return Response.json({
+      default_id: "rabbit-fast",
+      data: [
+        { id: "rabbit-fast", name: "Rabbit Fast", description: "Rapide", available: true },
+        { id: "secret", name: "Interdit", available: false },
+      ],
+    });
+  };
+  const client = new PinAiClient({ baseUrl: "https://ai.example", clientId: "pincode-cli" }, async () => "oauth-test");
+  assert.deepEqual(await client.models(), [{ id: "rabbit-fast", name: "Rabbit Fast", description: "Rapide", isDefault: true }]);
 });

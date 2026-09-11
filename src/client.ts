@@ -3,6 +3,8 @@ import { accessToken } from "./oauth.js";
 
 export type AgentMessage = { role: "user" | "assistant"; content: string };
 export type PinAiResponse = { text: string; remainingPercent: number | null };
+export type PinAiModel = { id: string; name: string; description: string | null; isDefault: boolean };
+export type ResponseEffort = "auto" | "minimal" | "low" | "medium" | "high";
 
 export class PinAiClient {
   constructor(
@@ -10,12 +12,12 @@ export class PinAiClient {
     private readonly tokenProvider: (config: Config) => Promise<string> = accessToken,
   ) {}
 
-  async respond(input: AgentMessage[], instructions: string, signal?: AbortSignal): Promise<PinAiResponse> {
+  async respond(input: AgentMessage[], instructions: string, signal?: AbortSignal, assistantId: string | null = null, effort: ResponseEffort = "medium"): Promise<PinAiResponse> {
     const token = await this.tokenProvider(this.config);
     const response = await fetch(new URL("/api/v1/responses", this.config.baseUrl), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "PinCode/0.1" },
-      body: JSON.stringify({ input, instructions, max_output_tokens: 4096, effort: "medium", session_id: sessionId(input) }),
+      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 4096, effort, session_id: sessionId(input) }),
       signal,
     });
     const body = await response.json().catch(() => null) as null | {
@@ -33,6 +35,22 @@ export class PinAiClient {
     const text = body?.output_text || body?.output?.[0]?.content?.[0]?.text;
     if (!text) throw new Error("PinAI a renvoyé une réponse vide.");
     return { text, remainingPercent: body?.usage?.remaining_percent ?? null };
+  }
+
+  async models(): Promise<PinAiModel[]> {
+    const token = await this.tokenProvider(this.config);
+    const response = await fetch(new URL("/api/v1/models", this.config.baseUrl), {
+      headers: { Authorization: `Bearer ${token}`, "User-Agent": "PinCode/0.2" },
+    });
+    const body = await response.json().catch(() => null) as null | {
+      default_id?: string | null;
+      data?: Array<{ id?: string; name?: string; description?: string | null; available?: boolean }>;
+      error?: { message?: string };
+    };
+    if (!response.ok) throw new Error(body?.error?.message || "Impossible de charger les modèles PinAI.");
+    return (body?.data ?? [])
+      .filter((model): model is { id: string; name: string; description?: string | null; available?: boolean } => typeof model.id === "string" && typeof model.name === "string" && model.available !== false)
+      .map((model) => ({ id: model.id, name: model.name, description: model.description ?? null, isDefault: model.id === body?.default_id }));
   }
 
   async profile() {

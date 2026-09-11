@@ -61,7 +61,7 @@ export async function runAgent(
 
   for (let turn = 0; turn < 30; turn += 1) {
     hooks.activity(turn === 0 ? "PinCode analyse la demande" : "PinCode poursuit le travail");
-    const response = await client.respond(compactHistory(session.messages), instructions, signal);
+    const response = await client.respond(compactHistory(session.messages), instructions, signal, session.assistantId ?? null, session.effort ?? "medium");
     const envelope = extractEnvelope(response.text);
     session.messages.push({ role: "assistant", content: response.text });
     await saveSession(session);

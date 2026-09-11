@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { configDirectory } from "./config.js";
-import type { AgentMessage } from "./client.js";
+import type { AgentMessage, ResponseEffort } from "./client.js";
 
 export type Session = {
   id: string;
@@ -10,6 +10,9 @@ export type Session = {
   createdAt: string;
   updatedAt: string;
   messages: AgentMessage[];
+  assistantId?: string | null;
+  assistantName?: string | null;
+  effort?: ResponseEffort;
 };
 
 const sessionsDirectory = join(configDirectory, "sessions");

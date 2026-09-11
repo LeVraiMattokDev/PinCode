@@ -3,8 +3,9 @@ import { Box, Text, useApp, useInput } from "ink";
 import TextInput from "ink-text-input";
 import type { PinAiClient } from "./client.js";
 import { runAgent } from "./agent.js";
+import { commandHelp, effortLabels, effortSelection, modelSelection, modelsText } from "./commands.js";
 import type { PermissionMode } from "./permissions.js";
-import { loadSession, resetSession, type Session } from "./session.js";
+import { loadSession, resetSession, saveSession, type Session } from "./session.js";
 
 type Props = { client: PinAiClient; workspace: string; initialMode: PermissionMode };
 type Line = { kind: "user" | "assistant" | "status" | "error"; text: string };
@@ -46,6 +47,56 @@ export function App({ client, workspace, initialMode }: Props) {
     if (prompt === "/new") {
       const next = await resetSession(workspace); setSession(next); setLines([]); return;
     }
+    if (prompt === "/help" || prompt === "/commands") { setLines((current) => [...current, { kind: "assistant", text: commandHelp }]); return; }
+    if (prompt === "/clear") { setLines([]); return; }
+    if (prompt === "/status") {
+      setLines((current) => [...current, { kind: "status", text: `Projet : ${workspace}\nModèle : ${session.assistantName ?? "Automatique"}\nEffort : ${effortLabels[session.effort ?? "medium"]}\nMode : ${mode}` }]);
+      return;
+    }
+    if (prompt === "/whoami") {
+      setBusy(true);
+      try {
+        const profile = await client.profile();
+        setLines((current) => [...current, { kind: "status", text: `Connecté : ${profile.name || profile.email} <${profile.email}>` }]);
+      } catch (error) {
+        setLines((current) => [...current, { kind: "error", text: error instanceof Error ? error.message : "Compte PinAI inaccessible." }]);
+      } finally { setBusy(false); }
+      return;
+    }
+    if (prompt === "/model" || prompt.startsWith("/model ")) {
+      setBusy(true);
+      try {
+        const models = await client.models();
+        const query = prompt.slice("/model".length).trim();
+        if (!query) {
+          setLines((current) => [...current, { kind: "assistant", text: modelsText(models, session.assistantId ?? null) }]);
+        } else {
+          const selected = modelSelection(models, query);
+          if (selected === undefined) throw new Error("Modèle introuvable ou indisponible avec votre forfait. Lancez /model pour voir la liste.");
+          const next = { ...session, assistantId: selected?.id ?? null, assistantName: selected?.name ?? null };
+          await saveSession(next);
+          setSession(next);
+          setLines((current) => [...current, { kind: "status", text: `Modèle : ${selected?.name ?? "Automatique"}` }]);
+        }
+      } catch (error) {
+        setLines((current) => [...current, { kind: "error", text: error instanceof Error ? error.message : "Impossible de charger les modèles." }]);
+      } finally { setBusy(false); }
+      return;
+    }
+    if (prompt === "/effort" || prompt.startsWith("/effort ")) {
+      const query = prompt.slice("/effort".length).trim();
+      if (!query) {
+        setLines((current) => [...current, { kind: "assistant", text: `Effort actuel : ${effortLabels[session.effort ?? "medium"]}\nChoix : rapide, équilibré, approfondi ou auto.` }]);
+        return;
+      }
+      const effort = effortSelection(query);
+      if (!effort) { setLines((current) => [...current, { kind: "error", text: "Effort inconnu. Choix : rapide, équilibré, approfondi ou auto." }]); return; }
+      const next = { ...session, effort };
+      await saveSession(next);
+      setSession(next);
+      setLines((current) => [...current, { kind: "status", text: `Effort : ${effortLabels[effort]}` }]);
+      return;
+    }
     if (prompt.startsWith("/mode ")) {
       const next = prompt.slice(6) as PermissionMode;
       if (["read-only", "workspace", "autonomous"].includes(next)) { setMode(next); setLines((current) => [...current, { kind: "status", text: `Mode : ${next}` }]); }
@@ -69,7 +120,7 @@ export function App({ client, workspace, initialMode }: Props) {
   return (
     <Box flexDirection="column" paddingX={1}>
       <Box borderStyle="round" borderColor="#dc6645" paddingX={1} justifyContent="space-between">
-        <Text bold color="#dc6645">PinCode</Text><Text dimColor>{workspace} · {mode}</Text>
+        <Text bold color="#dc6645">PinCode</Text><Text dimColor>{session?.assistantName ?? "Automatique"} · {effortLabels[session?.effort ?? "medium"]} · {mode}</Text>
       </Box>
       <Box flexDirection="column" marginY={1}>
         {lines.slice(-30).map((line, index) => <Text key={`${index}-${line.kind}`} color={line.kind === "error" ? "red" : line.kind === "status" ? "yellow" : line.kind === "user" ? "cyan" : undefined}><Text bold>{line.kind === "user" ? "Vous › " : line.kind === "assistant" ? "PinCode › " : ""}</Text>{line.text}</Text>)}
@@ -79,7 +130,7 @@ export function App({ client, workspace, initialMode }: Props) {
           <Text color="#dc6645">› </Text><TextInput value={input} onChange={setInput} onSubmit={(value) => void submit(value)} placeholder={busy ? "PinCode travaille… Ctrl+C pour arrêter" : "Demandez une modification…"} />
         </Box>
       )}
-      <Text dimColor>/new nouvelle session · /mode workspace · /quit quitter · Ctrl+C arrêter</Text>
+      <Text dimColor>/model choisir · /effort régler · /help commandes · /new nouvelle session · Ctrl+C arrêter</Text>
     </Box>
   );
 }
