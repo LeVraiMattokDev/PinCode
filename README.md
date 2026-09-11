@@ -26,6 +26,27 @@ pincode login
 
 La commande `pincode login` ouvre PinAI dans le navigateur. Après validation, revenez dans le terminal puis lancez `pincode` depuis le dépôt sur lequel travailler.
 
+## Partager PinCode
+
+Le dépôt produit automatiquement des archives portables pour Windows, macOS et Linux. Elles embarquent le runtime nécessaire : l’utilisateur n’a pas besoin d’installer Node.js.
+
+Pour préparer la version portable de la machine actuelle :
+
+```bash
+npm run package:portable
+```
+
+Le dossier prêt à partager apparaît dans `release/`. Sous Windows, l’utilisateur lance `pincode.cmd`. Sous macOS ou Linux, il lance `./pincode`.
+
+Pour publier les trois plateformes, poussez le dépôt sur GitHub puis créez un tag :
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+L’action GitHub crée alors une Release et y joint les archives de chaque système. Les exécutables macOS ne sont pas encore signés par Apple : macOS peut afficher un avertissement lors du premier lancement.
+
 Pour utiliser une instance locale de PinAI :
 
 ```bash

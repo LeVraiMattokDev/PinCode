@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "tsx src/cli.tsx",
     "build": "tsup",
+    "package:portable": "npm run build && node scripts/package-portable.mjs",
     "test": "node --import tsx --test --test-reporter=spec \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src test"

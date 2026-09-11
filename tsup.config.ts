@@ -5,6 +5,8 @@ export default defineConfig({
   format: ["esm"],
   dts: true,
   clean: true,
-  banner: { js: "#!/usr/bin/env node" },
-  external: ["keytar"],
+  shims: true,
+  banner: { js: "#!/usr/bin/env node\nimport { createRequire as __pincodeCreateRequire } from 'node:module';\nconst require = __pincodeCreateRequire(import.meta.url);" },
+  external: ["keytar", "react-devtools-core"],
+  noExternal: ["ink", "ink-text-input", "open", "react", "react/jsx-runtime", "zod"],
 });
