@@ -43,11 +43,23 @@ export function commandCompletions(input: string, models: PinAiModel[] = []) {
     : command === "/effort"
       ? ["auto", "rapide", "équilibré", "approfondi"]
       : command === "/model"
-        ? ["auto", ...models.flatMap((model) => [model.name, model.id])]
+        ? uniqueModelNames(models)
         : [];
   return [...new Set(values)]
     .filter((value) => value.toLocaleLowerCase("fr").startsWith(query))
     .map((value) => `${command} ${value}`);
+}
+
+function uniqueModelNames(models: PinAiModel[]) {
+  const names = new Map<string, string>();
+  names.set("auto", "auto");
+  for (const model of models) {
+    const name = model.name.trim();
+    if (!name) continue;
+    const key = name.toLocaleLowerCase("fr");
+    if (!names.has(key)) names.set(key, name);
+  }
+  return [...names.values()];
 }
 
 export const effortLabels: Record<ResponseEffort, string> = {

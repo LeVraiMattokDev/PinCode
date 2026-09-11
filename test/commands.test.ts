@@ -41,6 +41,16 @@ test("Tab complète les commandes et leurs valeurs", () => {
   assert.deepEqual(commandCompletions("bonjour", models), []);
 });
 
+test("l'autocomplétion des modèles masque les identifiants internes et les doublons", () => {
+  const duplicated = [
+    ...models,
+    { id: "rabbit-fast-secondary", name: "rabbit fast", description: null, isDefault: false },
+  ];
+  const completions = commandCompletions("/model ", duplicated);
+  assert.deepEqual(completions, ["/model auto", "/model Rabbit Fast", "/model Rabbit Deep"]);
+  assert.equal(completions.some((completion) => completion.includes("rabbit-fast-secondary")), false);
+});
+
 test("le menu d'autocomplétion explique chaque commande", () => {
   assert.equal(completionDescription("/model "), "Choisir le modèle");
   assert.equal(completionDescription("/effort approfondi"), "Régler la profondeur de réflexion");
