@@ -21,6 +21,7 @@ await copyFile(join(root, "LICENSE"), join(destination, "LICENSE"));
 const packageJson = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 await writeFile(join(destination, "VERSION"), `${packageJson.version}\n`);
 await writeFile(join(destination, "package.json"), `${JSON.stringify({ private: true, type: "module" })}\n`);
+await writeFile(join(destination, ".pincode-portable.json"), `${JSON.stringify({ product: "PinCode", version: packageJson.version })}\n`);
 await writeFile(join(destination, "LISEZ-MOI.txt"), "PinCode portable\n\n1. Ouvrez un terminal dans ce dossier.\n2. Lancez pincode login.\n3. Placez-vous dans votre projet et lancez pincode.\n\nDocumentation : https://ai.pinstudio.ch/documentation\n");
 
 if (process.platform === "win32") {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effortSelection, modelSelection, modelsText } from "../src/commands.js";
+import { commandCompletions, effortSelection, modelSelection, modelsText } from "../src/commands.js";
 
 const models = [
   { id: "rabbit-fast", name: "Rabbit Fast", description: "Rapide", isDefault: true },
@@ -31,4 +31,12 @@ test("l'effort accepte des termes simples en français", () => {
   assert.equal(effortSelection("Équilibré"), "medium");
   assert.equal(effortSelection("approfondi"), "high");
   assert.equal(effortSelection("inconnu"), undefined);
+});
+
+test("Tab complète les commandes et leurs valeurs", () => {
+  assert.deepEqual(commandCompletions("/sta", models), ["/status"]);
+  assert.deepEqual(commandCompletions("/mode w", models), ["/mode workspace"]);
+  assert.deepEqual(commandCompletions("/effort é", models), ["/effort équilibré"]);
+  assert.deepEqual(commandCompletions("/model Rabbit D", models), ["/model Rabbit Deep"]);
+  assert.deepEqual(commandCompletions("bonjour", models), []);
 });

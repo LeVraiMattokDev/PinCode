@@ -13,7 +13,35 @@ PinCode est l’agent de programmation de PinAI dans le terminal. Il inspecte un
 - reprise locale de la dernière session par projet ;
 - instructions `AGENTS.md` du projet respectées automatiquement.
 
-## Installation locale
+## Installation
+
+Linux (x64) et macOS Apple Silicon :
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LeVraiMattokDev/PinCode/main/install.sh | sh
+```
+
+Windows PowerShell (x64) :
+
+```powershell
+irm https://raw.githubusercontent.com/LeVraiMattokDev/PinCode/main/install.ps1 | iex
+```
+
+L'installateur télécharge la dernière Release GitHub, vérifie son empreinte SHA-256 et installe la commande `pincode`. Ouvrez ensuite un nouveau terminal et lancez `pincode login`.
+
+Pour supprimer PinCode tout en conservant les sessions locales :
+
+```bash
+pincode uninstall
+```
+
+Pour supprimer également la connexion, les réglages et les sessions locales :
+
+```bash
+pincode uninstall --purge
+```
+
+## Installation pour contribuer
 
 Prérequis : Node.js 20 ou plus récent et Git.
 
@@ -28,7 +56,7 @@ La commande `pincode login` ouvre PinAI dans le navigateur. Après validation, r
 
 ## Partager PinCode
 
-Le dépôt produit automatiquement des archives portables pour Windows, macOS et Linux. Elles embarquent le runtime nécessaire : l’utilisateur n’a pas besoin d’installer Node.js.
+Le dépôt produit automatiquement des archives portables pour Windows x64, macOS Apple Silicon et Linux x64. Elles embarquent le runtime nécessaire : l’utilisateur n’a pas besoin d’installer Node.js.
 
 Pour préparer la version portable de la machine actuelle :
 
@@ -61,6 +89,8 @@ pincode
 ```
 
 Commandes disponibles dans l’interface :
+
+Tapez `/` pour afficher les commandes possibles, puis appuyez sur `Tab` pour compléter la proposition affichée. L'autocomplétion propose aussi les modes, les niveaux d'effort et les modèles déjà chargés.
 
 - `/new` : repartir sur une nouvelle session pour ce projet ;
 - `/model` : charger les modèles disponibles avec votre forfait ;

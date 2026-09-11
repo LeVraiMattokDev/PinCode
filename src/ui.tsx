@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Box, Text, useApp, useInput } from "ink";
 import TextInput from "ink-text-input";
-import type { PinAiClient } from "./client.js";
+import type { PinAiClient, PinAiModel } from "./client.js";
 import { runAgent } from "./agent.js";
-import { commandHelp, effortLabels, effortSelection, modelSelection, modelsText } from "./commands.js";
+import { commandCompletions, commandHelp, effortLabels, effortSelection, modelSelection, modelsText } from "./commands.js";
 import type { PermissionMode } from "./permissions.js";
 import { loadSession, resetSession, saveSession, type Session } from "./session.js";
 
@@ -19,10 +19,16 @@ export function App({ client, workspace, initialMode }: Props) {
   const [mode, setMode] = useState(initialMode);
   const [confirmation, setConfirmation] = useState<{ question: string; resolve: (answer: boolean) => void } | null>(null);
   const [controller, setController] = useState<AbortController | null>(null);
+  const [modelsCache, setModelsCache] = useState<PinAiModel[]>([]);
+  const completions = commandCompletions(input, modelsCache);
 
   useEffect(() => { void loadSession(workspace).then(setSession); }, [workspace]);
 
   useInput((key, info) => {
+    if (info.tab && !busy && !confirmation && completions.length > 0) {
+      setInput(completions[0] ?? input);
+      return;
+    }
     if (info.ctrl && key === "c") {
       if (busy) {
         confirmation?.resolve(false);
@@ -67,6 +73,7 @@ export function App({ client, workspace, initialMode }: Props) {
       setBusy(true);
       try {
         const models = await client.models();
+        setModelsCache(models);
         const query = prompt.slice("/model".length).trim();
         if (!query) {
           setLines((current) => [...current, { kind: "assistant", text: modelsText(models, session.assistantId ?? null) }]);
@@ -126,9 +133,12 @@ export function App({ client, workspace, initialMode }: Props) {
         {lines.slice(-30).map((line, index) => <Text key={`${index}-${line.kind}`} color={line.kind === "error" ? "red" : line.kind === "status" ? "yellow" : line.kind === "user" ? "cyan" : undefined}><Text bold>{line.kind === "user" ? "Vous › " : line.kind === "assistant" ? "PinCode › " : ""}</Text>{line.text}</Text>)}
       </Box>
       {confirmation ? <Box borderStyle="round" borderColor="yellow" paddingX={1}><Text>{confirmation.question} </Text><Text bold>[o/N]</Text></Box> : (
-        <Box borderStyle="round" borderColor={busy ? "yellow" : "gray"} paddingX={1}>
-          <Text color="#dc6645">› </Text><TextInput value={input} onChange={setInput} onSubmit={(value) => void submit(value)} placeholder={busy ? "PinCode travaille… Ctrl+C pour arrêter" : "Demandez une modification…"} />
-        </Box>
+        <>
+          <Box borderStyle="round" borderColor={busy ? "yellow" : "gray"} paddingX={1}>
+            <Text color="#dc6645">› </Text><TextInput value={input} onChange={setInput} onSubmit={(value) => void submit(value)} placeholder={busy ? "PinCode travaille… Ctrl+C pour arrêter" : "Demandez une modification…"} />
+          </Box>
+          {completions.length > 0 ? <Text dimColor>Tab → {completions.slice(0, 4).map((completion) => completion.trim()).join("  ·  ")}</Text> : null}
+        </>
       )}
       <Text dimColor>/model choisir · /effort régler · /help commandes · /new nouvelle session · Ctrl+C arrêter</Text>
     </Box>

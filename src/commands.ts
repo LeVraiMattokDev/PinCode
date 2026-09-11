@@ -14,6 +14,26 @@ export const commandHelp = [
   "/quit — quitter PinCode",
 ].join("\n");
 
+const commands = ["/model ", "/effort ", "/mode ", "/whoami", "/status", "/new", "/clear", "/help", "/quit"];
+
+export function commandCompletions(input: string, models: PinAiModel[] = []) {
+  if (!input.startsWith("/")) return [];
+  const separator = input.indexOf(" ");
+  if (separator === -1) return commands.filter((command) => command.trimStart().startsWith(input.toLowerCase()));
+  const command = input.slice(0, separator).toLowerCase();
+  const query = input.slice(separator + 1).toLocaleLowerCase("fr");
+  const values = command === "/mode"
+    ? ["read-only", "workspace", "autonomous"]
+    : command === "/effort"
+      ? ["auto", "rapide", "équilibré", "approfondi"]
+      : command === "/model"
+        ? ["auto", ...models.flatMap((model) => [model.name, model.id])]
+        : [];
+  return [...new Set(values)]
+    .filter((value) => value.toLocaleLowerCase("fr").startsWith(query))
+    .map((value) => `${command} ${value}`);
+}
+
 export const effortLabels: Record<ResponseEffort, string> = {
   auto: "Automatique",
   minimal: "Minimal",
