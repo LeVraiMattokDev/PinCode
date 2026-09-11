@@ -56,7 +56,7 @@ La commande `pincode login` ouvre PinAI dans le navigateur. Après validation, r
 
 ## Partager PinCode
 
-Le dépôt produit automatiquement des archives portables pour Windows x64, macOS Apple Silicon et Linux x64. Elles embarquent le runtime nécessaire : l’utilisateur n’a pas besoin d’installer Node.js.
+Le dépôt produit automatiquement des archives portables pour Windows x64, macOS Apple Silicon, macOS Intel (10.15 ou plus récent) et Linux x64. Elles embarquent le runtime nécessaire : l’utilisateur n’a pas besoin d’installer Node.js.
 
 Pour préparer la version portable de la machine actuelle :
 
