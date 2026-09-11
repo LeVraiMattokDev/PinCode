@@ -1,0 +1,51 @@
+import type { Config } from "./config.js";
+import { accessToken } from "./oauth.js";
+
+export type AgentMessage = { role: "user" | "assistant"; content: string };
+export type PinAiResponse = { text: string; remainingPercent: number | null };
+
+export class PinAiClient {
+  constructor(
+    private readonly config: Config,
+    private readonly tokenProvider: (config: Config) => Promise<string> = accessToken,
+  ) {}
+
+  async respond(input: AgentMessage[], instructions: string, signal?: AbortSignal): Promise<PinAiResponse> {
+    const token = await this.tokenProvider(this.config);
+    const response = await fetch(new URL("/api/v1/responses", this.config.baseUrl), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "PinCode/0.1" },
+      body: JSON.stringify({ input, instructions, max_output_tokens: 4096, effort: "medium", session_id: sessionId(input) }),
+      signal,
+    });
+    const body = await response.json().catch(() => null) as null | {
+      output_text?: string;
+      output?: Array<{ content?: Array<{ text?: string }> }>;
+      usage?: { remaining_percent?: number | null };
+      error?: { message?: string };
+    };
+    if (!response.ok) {
+      if (response.status === 401) throw new Error("Votre session PinAI n'est plus valide. Lancez `pincode login`.");
+      if (response.status === 402) throw new Error("Vous avez atteint votre limite d'utilisation actuelle.");
+      if (response.status === 429) throw new Error("PinAI reçoit trop de demandes. Réessayez dans un instant.");
+      throw new Error(body?.error?.message || "PinAI est momentanément indisponible.");
+    }
+    const text = body?.output_text || body?.output?.[0]?.content?.[0]?.text;
+    if (!text) throw new Error("PinAI a renvoyé une réponse vide.");
+    return { text, remainingPercent: body?.usage?.remaining_percent ?? null };
+  }
+
+  async profile() {
+    const token = await this.tokenProvider(this.config);
+    const response = await fetch(new URL("/api/oauth/userinfo", this.config.baseUrl), { headers: { Authorization: `Bearer ${token}` } });
+    if (!response.ok) throw new Error("Impossible de lire le compte PinAI.");
+    return response.json() as Promise<{ sub: string; name: string | null; email: string }>;
+  }
+}
+
+function sessionId(messages: AgentMessage[]) {
+  const first = messages[0]?.content ?? "session";
+  let hash = 2166136261;
+  for (const char of first) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  return `pincode-${(hash >>> 0).toString(16)}`;
+}

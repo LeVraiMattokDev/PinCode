@@ -1,0 +1,85 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { Box, Text, useApp, useInput } from "ink";
+import TextInput from "ink-text-input";
+import type { PinAiClient } from "./client.js";
+import { runAgent } from "./agent.js";
+import type { PermissionMode } from "./permissions.js";
+import { loadSession, resetSession, type Session } from "./session.js";
+
+type Props = { client: PinAiClient; workspace: string; initialMode: PermissionMode };
+type Line = { kind: "user" | "assistant" | "status" | "error"; text: string };
+
+export function App({ client, workspace, initialMode }: Props) {
+  const { exit } = useApp();
+  const [session, setSession] = useState<Session | null>(null);
+  const [lines, setLines] = useState<Line[]>([]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState(initialMode);
+  const [confirmation, setConfirmation] = useState<{ question: string; resolve: (answer: boolean) => void } | null>(null);
+  const [controller, setController] = useState<AbortController | null>(null);
+
+  useEffect(() => { void loadSession(workspace).then(setSession); }, [workspace]);
+
+  useInput((key, info) => {
+    if (info.ctrl && key === "c") {
+      if (busy) {
+        confirmation?.resolve(false);
+        setConfirmation(null);
+        controller?.abort();
+        setLines((current) => [...current.filter((line) => line.kind !== "status"), { kind: "status", text: "Génération arrêtée." }]);
+      }
+      else exit();
+    }
+    if (confirmation && ["y", "o"].includes(key.toLowerCase())) { confirmation.resolve(true); setConfirmation(null); }
+    if (confirmation && ["n"].includes(key.toLowerCase())) { confirmation.resolve(false); setConfirmation(null); }
+    if (confirmation && info.return) { confirmation.resolve(false); setConfirmation(null); }
+  });
+
+  const confirm = useCallback((question: string) => new Promise<boolean>((resolve) => setConfirmation({ question, resolve })), []);
+
+  async function submit(value: string) {
+    const prompt = value.trim();
+    if (!prompt || busy || !session) return;
+    setInput("");
+    if (prompt === "/quit" || prompt === "/exit") return exit();
+    if (prompt === "/new") {
+      const next = await resetSession(workspace); setSession(next); setLines([]); return;
+    }
+    if (prompt.startsWith("/mode ")) {
+      const next = prompt.slice(6) as PermissionMode;
+      if (["read-only", "workspace", "autonomous"].includes(next)) { setMode(next); setLines((current) => [...current, { kind: "status", text: `Mode : ${next}` }]); }
+      else setLines((current) => [...current, { kind: "error", text: "Modes : read-only, workspace, autonomous" }]);
+      return;
+    }
+    const abort = new AbortController();
+    setController(abort); setBusy(true); setLines((current) => [...current, { kind: "user", text: prompt }]);
+    try {
+      const result = await runAgent(client, session, prompt, workspace, mode, {
+        confirm,
+        activity: (text) => setLines((current) => [...current.filter((line) => line.kind !== "status"), { kind: "status", text }]),
+      }, abort.signal);
+      setLines((current) => [...current.filter((line) => line.kind !== "status"), { kind: "assistant", text: result.message }]);
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      setLines((current) => [...current.filter((line) => line.kind !== "status"), { kind: "error", text: error instanceof Error ? error.message : "Une erreur est survenue." }]);
+    } finally { setBusy(false); setController(null); }
+  }
+
+  return (
+    <Box flexDirection="column" paddingX={1}>
+      <Box borderStyle="round" borderColor="#dc6645" paddingX={1} justifyContent="space-between">
+        <Text bold color="#dc6645">PinCode</Text><Text dimColor>{workspace} · {mode}</Text>
+      </Box>
+      <Box flexDirection="column" marginY={1}>
+        {lines.slice(-30).map((line, index) => <Text key={`${index}-${line.kind}`} color={line.kind === "error" ? "red" : line.kind === "status" ? "yellow" : line.kind === "user" ? "cyan" : undefined}><Text bold>{line.kind === "user" ? "Vous › " : line.kind === "assistant" ? "PinCode › " : ""}</Text>{line.text}</Text>)}
+      </Box>
+      {confirmation ? <Box borderStyle="round" borderColor="yellow" paddingX={1}><Text>{confirmation.question} </Text><Text bold>[o/N]</Text></Box> : (
+        <Box borderStyle="round" borderColor={busy ? "yellow" : "gray"} paddingX={1}>
+          <Text color="#dc6645">› </Text><TextInput value={input} onChange={setInput} onSubmit={(value) => void submit(value)} placeholder={busy ? "PinCode travaille… Ctrl+C pour arrêter" : "Demandez une modification…"} />
+        </Box>
+      )}
+      <Text dimColor>/new nouvelle session · /mode workspace · /quit quitter · Ctrl+C arrêter</Text>
+    </Box>
+  );
+}

@@ -1,0 +1,99 @@
+# PinCode
+
+PinCode est l’agent de programmation de PinAI dans le terminal. Il inspecte un projet, propose ou applique des modifications, lance les vérifications utiles et utilise le même compte ainsi que la même limite d’utilisation que l’application PinAI.
+
+## Principes
+
+- connexion à PinAI dans le navigateur avec OAuth 2.0, PKCE et un callback local temporaire ;
+- aucun mot de passe PinAI saisi dans le terminal ;
+- jetons conservés dans le trousseau sécurisé du système ;
+- accès limité au dossier du projet courant ;
+- blocage des fichiers de secrets et des commandes destructives ;
+- confirmation explicite avant une commande sensible ;
+- reprise locale de la dernière session par projet ;
+- instructions `AGENTS.md` du projet respectées automatiquement.
+
+## Installation locale
+
+Prérequis : Node.js 20 ou plus récent et Git.
+
+```bash
+npm install
+npm run build
+npm link
+pincode login
+```
+
+La commande `pincode login` ouvre PinAI dans le navigateur. Après validation, revenez dans le terminal puis lancez `pincode` depuis le dépôt sur lequel travailler.
+
+Pour utiliser une instance locale de PinAI :
+
+```bash
+pincode login --url http://127.0.0.1:3000
+```
+
+## Utilisation
+
+```bash
+cd mon-projet
+pincode
+```
+
+Commandes disponibles dans l’interface :
+
+- `/new` : repartir sur une nouvelle session pour ce projet ;
+- `/mode read-only` : inspection uniquement ;
+- `/mode workspace` : modifications du projet, confirmations pour les commandes sensibles ;
+- `/mode autonomous` : moins de confirmations, mais les commandes destructives restent bloquées ;
+- `/quit` : quitter ;
+- `Ctrl+C` : arrêter la génération en cours, puis quitter si rien ne tourne.
+
+Commandes du programme :
+
+```bash
+pincode whoami
+pincode logout
+pincode --cwd ./mon-projet --mode workspace
+```
+
+## Configuration de PinAI
+
+PinAI doit recevoir la migration `20260911120000_pincode_oauth` et la variable suivante :
+
+```dotenv
+PINCODE_OAUTH_CLIENT_ID="pincode-cli"
+```
+
+Puis :
+
+```bash
+npm run db:deploy
+npm run build
+```
+
+Le client intégré est public : aucun secret OAuth n’est inclus dans PinCode. Les redirections autorisées sont uniquement les callbacks loopback `http://127.0.0.1:<port>/callback`. Les autorisations peuvent être retirées depuis **Paramètres → Applications connectées** dans PinAI.
+
+## Architecture
+
+- `src/oauth.ts` : PKCE, navigateur, rotation et révocation des jetons ;
+- `src/client.ts` : client de l’API de génération PinAI ;
+- `src/agent.ts` : boucle agent et historique ;
+- `src/tools.ts` : outils locaux bornés au workspace ;
+- `src/permissions.ts` : modes et confirmations ;
+- `src/ui.tsx` : interface terminal ;
+- `src/session.ts` : reprise locale des conversations.
+
+L’API PinAI enregistre cette consommation avec la provenance `pincode`, mais elle débite le quota PinAI unique de l’utilisateur. Les tokens internes ne sont jamais affichés dans PinCode.
+
+## Développement
+
+```bash
+npm run typecheck
+npm run lint
+npm test
+npm run build
+```
+
+## Sécurité
+
+Ne placez jamais de secret dans une demande. PinCode refuse la lecture des fichiers `.env`, clés privées et fichiers d’identifiants courants. Les chemins qui sortent du projet sont refusés. Les commandes de suppression récursive, d’élévation, de publication et de réinitialisation Git destructive sont bloquées.
