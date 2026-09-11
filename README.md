@@ -18,16 +18,16 @@ PinCode est l’agent de programmation de PinAI dans le terminal. Il inspecte un
 Linux (x64) et macOS Apple Silicon :
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/LeVraiMattokDev/PinCode/main/install.sh | sh
+curl -fsSL https://ai.pinstudio.ch/install.sh | sh
 ```
 
 Windows PowerShell (x64) :
 
 ```powershell
-irm https://raw.githubusercontent.com/LeVraiMattokDev/PinCode/main/install.ps1 | iex
+irm https://ai.pinstudio.ch/install.ps1 | iex
 ```
 
-L'installateur télécharge la dernière Release GitHub, vérifie son empreinte SHA-256 et installe la commande `pincode`. Ouvrez ensuite un nouveau terminal et lancez `pincode login`.
+L'installateur télécharge la dernière version depuis PinAI, vérifie son empreinte SHA-256 et installe la commande `pincode`. Ouvrez ensuite un nouveau terminal et lancez `pincode login`.
 
 Pour supprimer PinCode tout en conservant les sessions locales :
 
@@ -118,6 +118,8 @@ PinAI doit recevoir la migration `20260911120000_pincode_oauth` et la variable s
 
 ```dotenv
 PINCODE_OAUTH_CLIENT_ID="pincode-cli"
+PINCODE_RELEASE_REPOSITORY="LeVraiMattokDev/PinCode"
+PINCODE_RELEASE_GITHUB_TOKEN="jeton GitHub finement limité au dépôt PinCode, Contents: Read"
 ```
 
 Puis :

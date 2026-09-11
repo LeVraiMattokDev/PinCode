@@ -1,8 +1,7 @@
 $ErrorActionPreference = "Stop"
-$repository = "LeVraiMattokDev/PinCode"
+$downloadBase = if ($env:PINCODE_DOWNLOAD_BASE) { $env:PINCODE_DOWNLOAD_BASE } else { "https://ai.pinstudio.ch/api/pincode/download" }
 $installDirectory = if ($env:PINCODE_INSTALL_DIR) { $env:PINCODE_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "PinCode" }
 $asset = "pincode-windows-x64.zip"
-$base = "https://github.com/$repository/releases/latest/download"
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ("pincode-" + [guid]::NewGuid().ToString("N"))
 $resolvedInstall = [IO.Path]::GetFullPath($installDirectory).TrimEnd("\")
 $unsafeDirectories = @(
@@ -19,8 +18,8 @@ try {
   $archive = Join-Path $temporary $asset
   $sums = Join-Path $temporary "SHA256SUMS"
   Write-Host "Téléchargement de PinCode…"
-  Invoke-WebRequest "$base/$asset" -OutFile $archive
-  Invoke-WebRequest "$base/SHA256SUMS" -OutFile $sums
+  Invoke-WebRequest "$downloadBase/$asset" -OutFile $archive
+  Invoke-WebRequest "$downloadBase/SHA256SUMS" -OutFile $sums
   $line = Get-Content $sums | Where-Object { $_ -match "\s+$([regex]::Escape($asset))$" } | Select-Object -First 1
   if (-not $line) { throw "Empreinte de sécurité absente pour $asset." }
   $expected = ($line -split "\s+")[0].ToLowerInvariant()

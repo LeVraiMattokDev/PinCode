@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-REPOSITORY="LeVraiMattokDev/PinCode"
+DOWNLOAD_BASE="${PINCODE_DOWNLOAD_BASE:-https://ai.pinstudio.ch/api/pincode/download}"
 INSTALL_DIR="${PINCODE_INSTALL_DIR:-$HOME/.local/share/pincode}"
 BIN_DIR="${PINCODE_BIN_DIR:-$HOME/.local/bin}"
 
@@ -27,13 +27,12 @@ case "$INSTALL_DIR" in ""|/|"$HOME"|"$HOME"/) echo "Dossier d'installation non s
 case "$BIN_DIR" in ""|/|"$HOME"|"$HOME"/) echo "Dossier des commandes non sûr." >&2; exit 1 ;; esac
 
 asset="pincode-${system}-${architecture}.tar.gz"
-base="https://github.com/${REPOSITORY}/releases/latest/download"
 temporary="$(mktemp -d)"
 trap 'rm -rf -- "$temporary"' EXIT HUP INT TERM
 
 echo "Téléchargement de PinCode…"
-curl -fL --retry 3 --proto '=https' --tlsv1.2 "$base/$asset" -o "$temporary/$asset"
-curl -fL --retry 3 --proto '=https' --tlsv1.2 "$base/SHA256SUMS" -o "$temporary/SHA256SUMS"
+curl -fL --retry 3 --proto '=https' --tlsv1.2 "$DOWNLOAD_BASE/$asset" -o "$temporary/$asset"
+curl -fL --retry 3 --proto '=https' --tlsv1.2 "$DOWNLOAD_BASE/SHA256SUMS" -o "$temporary/SHA256SUMS"
 
 expected="$(awk -v file="$asset" '$2 == file { print $1 }' "$temporary/SHA256SUMS")"
 if [ -z "$expected" ]; then echo "Empreinte de sécurité absente pour $asset." >&2; exit 1; fi
