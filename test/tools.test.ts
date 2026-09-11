@@ -31,3 +31,15 @@ test("write_file ne remplace jamais silencieusement un fichier existant", async 
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+test("write_file peut remplacer explicitement un fichier déjà inspecté", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "pincode-write-test-"));
+  const context = { workspace, mode: "workspace" as const, confirm: async () => true, activity: () => undefined };
+  try {
+    await executeTool({ type: "tool", tool: "write_file", arguments: { path: "index.html", content: "initial" } }, context);
+    await executeTool({ type: "tool", tool: "write_file", arguments: { path: "index.html", content: "amélioré", overwrite: true } }, context);
+    assert.equal(await readFile(join(workspace, "index.html"), "utf8"), "amélioré");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});

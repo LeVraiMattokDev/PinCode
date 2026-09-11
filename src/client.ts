@@ -24,7 +24,7 @@ export class PinAiClient {
     const response = await fetch(new URL("/api/v1/responses", this.config.baseUrl), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "PinCode/0.1" },
-      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 4096, effort, session_id: sessionId(input) }),
+      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 8192, effort, session_id: sessionId(input) }),
       signal,
     });
     const body = await response.json().catch(() => null) as null | {
@@ -56,7 +56,7 @@ export class PinAiClient {
     const response = await fetch(new URL("/api/v1/responses", this.config.baseUrl), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "PinCode/0.3" },
-      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 4096, effort, session_id: sessionId(input), stream: true }),
+      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 8192, effort, session_id: sessionId(input), stream: true }),
       signal,
     });
     if (!response.ok) {

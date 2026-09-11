@@ -96,19 +96,30 @@ export async function runAgent(
   let invalidResponses = 0;
   for (let turn = 0; turn < 30; turn += 1) {
     hooks.activity(turn === 0 ? "PinCode analyse la demande" : "PinCode poursuit le travail");
-    const response = await client.respondStreaming(
-      compactHistory(session.messages),
-      instructions,
-      signal,
-      session.assistantId ?? null,
-      session.effort ?? "medium",
-      (partial) => {
-        const tool = partial.match(/"tool"\s*:\s*"([^"]+)/)?.[1];
-        hooks.activity(tool ? `Préparation de l'action ${tool}` : `PinCode réfléchit · ${partial.length} caractères reçus`);
-      },
-    );
+    const history = compactHistory(session.messages);
+    let response;
+    try {
+      response = await client.respondStreaming(
+        history,
+        instructions,
+        signal,
+        session.assistantId ?? null,
+        session.effort ?? "medium",
+        (partial) => {
+          const tool = partial.match(/"tool"\s*:\s*"([^"]+)/)?.[1];
+          hooks.activity(tool ? `Préparation de l'action ${tool}` : `PinCode réfléchit · ${partial.length} caractères reçus`);
+        },
+      );
+    } catch (error) {
+      if (signal?.aborted || !(error instanceof Error) || !/réponse vide/i.test(error.message)) throw error;
+      hooks.activity("Le modèle n'a rien renvoyé · nouvelle tentative");
+      response = await client.respond(history, instructions, signal, session.assistantId ?? null, session.effort ?? "medium");
+    }
     const envelope = extractEnvelope(response.text);
-    session.messages.push({ role: "assistant", content: response.text });
+    // Ne conserve pas le bavardage ou un second appel spéculatif placé après
+    // l'objet choisi : au tour suivant, le modèle ne doit voir que l'action
+    // réellement exécutée par PinCode.
+    session.messages.push({ role: "assistant", content: envelope ? JSON.stringify(envelope) : response.text });
     await saveSession(session);
 
     if (!envelope) {
@@ -141,16 +152,18 @@ export async function runAgent(
   throw new Error("PinCode a atteint sa limite d'étapes pour cette demande. Relancez avec une consigne plus ciblée.");
 }
 
-function compactHistory(messages: AgentMessage[]) {
+export function compactHistory(messages: AgentMessage[]) {
   const limit = 80_000;
   let size = 0;
   const kept: AgentMessage[] = [];
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (!message) continue;
-    size += message.content.length;
+    const envelope = message.role === "assistant" ? extractEnvelope(message.content) : null;
+    const sanitized = envelope ? { ...message, content: JSON.stringify(envelope) } : message;
+    size += sanitized.content.length;
     if (size > limit && kept.length > 4) break;
-    kept.unshift(message);
+    kept.unshift(sanitized);
   }
   return kept;
 }

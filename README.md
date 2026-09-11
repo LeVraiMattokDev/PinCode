@@ -94,6 +94,8 @@ Le terminal est nettoyé au lancement pour garder une interface lisible. Tapez `
 
 Pendant une demande, PinCode affiche en direct l'étape en cours, le temps écoulé, l'arrivée de la réponse du modèle et la sortie utile des commandes exécutées. Utilisez `Ctrl+C` pour interrompre le travail.
 
+Si un fournisseur ferme exceptionnellement un flux sans texte, PinCode retente automatiquement la réponse. Les fichiers existants peuvent être réécrits par l'agent après lecture, sans dépendre d'un patch Git fragile.
+
 - `/new` : repartir sur une nouvelle session pour ce projet ;
 - `/model` : charger les modèles disponibles avec votre forfait ;
 - `/model 2` ou `/model Rabbit Fast` : choisir un modèle ;

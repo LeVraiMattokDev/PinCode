@@ -158,6 +158,15 @@ export function App({ client, workspace, initialMode }: Props) {
     } finally { setBusy(false); setController(null); setActivity(""); }
   }
 
+  function submitOrComplete(value: string) {
+    const selected = visibleCompletions[completionIndex] ?? visibleCompletions[0];
+    if (selected && value.trim() !== selected.trim()) {
+      setInput(selected);
+      return;
+    }
+    void submit(value);
+  }
+
   return (
     <Box flexDirection="column" paddingX={1}>
       <Box borderStyle="round" borderColor="#dc6645" paddingX={1} justifyContent="space-between">
@@ -169,7 +178,7 @@ export function App({ client, workspace, initialMode }: Props) {
       {confirmation ? <Box borderStyle="round" borderColor="yellow" paddingX={1}><Text>{confirmation.question} </Text><Text bold>[o/N]</Text></Box> : (
         <>
           <Box borderStyle="round" borderColor={busy ? "yellow" : "gray"} paddingX={1}>
-            <Text color="#dc6645">› </Text><TextInput value={input} onChange={setInput} onSubmit={(value) => void submit(value)} placeholder={busy ? "PinCode travaille… Ctrl+C pour arrêter" : "Demandez une modification…"} />
+            <Text color="#dc6645">› </Text><TextInput value={input} onChange={setInput} onSubmit={submitOrComplete} placeholder={busy ? "PinCode travaille… Ctrl+C pour arrêter" : "Demandez une modification…"} />
           </Box>
           {busy ? <Text color="yellow">{["·", "•", "●", "•"][Math.floor(activityTick / 120) % 4]} {activity || "PinCode travaille"} · {formatDuration(activityTick)}</Text> : null}
           {!busy && visibleCompletions.length > 0 ? (
