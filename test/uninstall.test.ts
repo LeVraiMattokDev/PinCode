@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { isPinCodePackage, verifiedPortableRoot } from "../src/uninstall.js";
+import { disableWindowsLaunchers, isPinCodePackage, verifiedPortableRoot } from "../src/uninstall.js";
 
 test("la désinstallation exige le marqueur d'un paquet PinCode", async () => {
   const parent = await mkdtemp(join(tmpdir(), "pincode-uninstall-test-"));
@@ -32,5 +32,20 @@ test("une installation npm de PinCode est reconnue sans marqueur portable", asyn
     assert.equal(await isPinCodePackage(join(dist, "cli.js")), false);
   } finally {
     await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test("les lanceurs portables Windows sont retirés immédiatement", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pincode-launchers-test-"));
+  try {
+    await Promise.all([
+      writeFile(join(root, "pincode.cmd"), "launcher"),
+      writeFile(join(root, "pincode.ps1"), "launcher"),
+    ]);
+    await disableWindowsLaunchers([root]);
+    await assert.rejects(() => readFile(join(root, "pincode.cmd")), { code: "ENOENT" });
+    await assert.rejects(() => readFile(join(root, "pincode.ps1")), { code: "ENOENT" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

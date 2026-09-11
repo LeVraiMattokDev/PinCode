@@ -51,3 +51,9 @@ test("la liste des modèles vient de PinAI et conserve le modèle par défaut", 
   const client = new PinAiClient({ baseUrl: "https://ai.example", clientId: "pincode-cli" }, async () => "oauth-test");
   assert.deepEqual(await client.models(), [{ id: "rabbit-fast", name: "Rabbit Fast", description: "Rapide", isDefault: true }]);
 });
+
+test("une session expirée explique comment recharger les modèles", async () => {
+  globalThis.fetch = async () => Response.json({ error: { message: "Accès invalide ou révoqué." } }, { status: 401 });
+  const client = new PinAiClient({ baseUrl: "https://ai.example", clientId: "pincode-cli" }, async () => "oauth-test");
+  await assert.rejects(() => client.models(), /pincode login.*\/model/i);
+});

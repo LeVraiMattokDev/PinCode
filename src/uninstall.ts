@@ -62,14 +62,29 @@ export async function uninstallPinCode(purge: boolean) {
   if (!roots.length && !npmInstall) {
     throw new Error("Installation PinCode introuvable.");
   }
-  if (process.platform === "win32") await scheduleWindowsRemoval(roots, purge, npmInstall);
+  if (process.platform === "win32") {
+    // Le runtime Node courant reste verrouillé jusqu'à la fin du processus sous
+    // Windows. Le lanceur, lui, peut être retiré tout de suite : une seconde
+    // commande `pincode` ne doit donc jamais pouvoir redémarrer l'installation.
+    await disableWindowsLaunchers(roots);
+    await scheduleWindowsRemoval(roots, purge, npmInstall);
+  }
   else await scheduleUnixRemoval(roots, purge, npmInstall);
+}
+
+export async function disableWindowsLaunchers(roots: string[]) {
+  await Promise.all(roots.flatMap((root) => ["pincode.cmd", "pincode.ps1", "pincode.exe"].map(async (launcher) => {
+    try {
+      await unlink(join(root, launcher));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  })));
 }
 
 async function scheduleWindowsRemoval(roots: string[], purge: boolean, npmInstall: boolean) {
   const script = join(tmpdir(), `pincode-uninstall-${randomUUID()}.ps1`);
   await writeFile(script, `param([string]$Data, [string]$Purge, [string]$NpmInstall, [Parameter(ValueFromRemainingArguments=$true)][string[]]$Roots)
-Start-Sleep -Seconds 3
 $current = [Environment]::GetEnvironmentVariable("Path", "User")
 foreach ($Root in $Roots) {
   try {
@@ -78,7 +93,10 @@ foreach ($Root in $Roots) {
     if ($current) {
       $current = (($current -split ";") | Where-Object { $_ -and $_.TrimEnd("\\") -ne $Root.TrimEnd("\\") }) -join ";"
     }
-    Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
+    for ($attempt = 0; $attempt -lt 30 -and (Test-Path -LiteralPath $Root); $attempt++) {
+      Start-Sleep -Seconds 1
+      Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
+    }
   } catch {}
 }
 if ($current) { [Environment]::SetEnvironmentVariable("Path", $current, "User") }

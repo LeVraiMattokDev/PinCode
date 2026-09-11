@@ -47,6 +47,9 @@ export class PinAiClient {
       data?: Array<{ id?: string; name?: string; description?: string | null; available?: boolean }>;
       error?: { message?: string };
     };
+    if (response.status === 401) throw new Error("PinCode n'est pas connecté. Lancez `pincode login`, puis réessayez `/model`.");
+    if (response.status === 403) throw new Error("Votre compte PinAI n'autorise pas l'accès aux modèles depuis PinCode.");
+    if (response.status === 429) throw new Error("La liste des modèles est momentanément indisponible. Réessayez dans un instant.");
     if (!response.ok) throw new Error(body?.error?.message || "Impossible de charger les modèles PinAI.");
     return (body?.data ?? [])
       .filter((model): model is { id: string; name: string; description?: string | null; available?: boolean } => typeof model.id === "string" && typeof model.name === "string" && model.available !== false)

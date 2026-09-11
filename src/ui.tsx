@@ -23,6 +23,22 @@ export function App({ client, workspace, initialMode }: Props) {
   const completions = commandCompletions(input, modelsCache);
 
   useEffect(() => { void loadSession(workspace).then(setSession); }, [workspace]);
+  useEffect(() => {
+    let active = true;
+    void client.models()
+      .then((models) => {
+        if (!active) return;
+        setModelsCache(models);
+      })
+      .catch((error) => {
+        if (!active) return;
+        const message = error instanceof Error ? error.message : "Impossible de charger les modèles.";
+        setLines((current) => current.some((line) => line.kind === "error" && line.text === message)
+          ? current
+          : [...current, { kind: "error", text: message }]);
+      });
+    return () => { active = false; };
+  }, [client]);
 
   useInput((key, info) => {
     if (info.tab && !busy && !confirmation && completions.length > 0) {
@@ -74,6 +90,7 @@ export function App({ client, workspace, initialMode }: Props) {
       try {
         const models = await client.models();
         setModelsCache(models);
+        if (!models.length) throw new Error("Aucun modèle n'est actuellement disponible avec votre forfait.");
         const query = prompt.slice("/model".length).trim();
         if (!query) {
           setLines((current) => [...current, { kind: "assistant", text: modelsText(models, session.assistantId ?? null) }]);
