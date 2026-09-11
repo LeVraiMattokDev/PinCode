@@ -15,7 +15,7 @@ PinCode est l’agent de programmation de PinAI dans le terminal. Il inspecte un
 
 ## Installation
 
-Linux (x64) et macOS Apple Silicon :
+Linux (x64), macOS Apple Silicon et macOS Intel :
 
 ```bash
 curl -fsSL https://ai.pinstudio.ch/install.sh | sh
