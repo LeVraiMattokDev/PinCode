@@ -16,6 +16,22 @@ export const commandHelp = [
 
 const commands = ["/model ", "/effort ", "/mode ", "/whoami", "/status", "/new", "/clear", "/help", "/quit"];
 
+const descriptions: Record<string, string> = {
+  "/model": "Choisir le modèle",
+  "/effort": "Régler la profondeur de réflexion",
+  "/mode": "Changer les permissions",
+  "/whoami": "Afficher le compte connecté",
+  "/status": "Afficher l'état de la session",
+  "/new": "Commencer une nouvelle session",
+  "/clear": "Nettoyer le terminal",
+  "/help": "Afficher toutes les commandes",
+  "/quit": "Quitter PinCode",
+};
+
+export function completionDescription(completion: string) {
+  return descriptions[completion.trim().split(/\s+/)[0] ?? ""] ?? "Compléter la commande";
+}
+
 export function commandCompletions(input: string, models: PinAiModel[] = []) {
   if (!input.startsWith("/")) return [];
   const separator = input.indexOf(" ");

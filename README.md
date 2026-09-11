@@ -90,7 +90,9 @@ pincode
 
 Commandes disponibles dans l’interface :
 
-Tapez `/` pour afficher les commandes possibles, puis appuyez sur `Tab` pour compléter la proposition affichée. L'autocomplétion propose aussi les modes, les niveaux d'effort et les modèles déjà chargés.
+Le terminal est nettoyé au lancement pour garder une interface lisible. Tapez `/` pour ouvrir le menu des commandes, naviguez avec `↑` et `↓`, puis appuyez sur `Tab` pour compléter la proposition sélectionnée. L'autocomplétion propose aussi les modes, les niveaux d'effort et les modèles déjà chargés.
+
+Pendant une demande, PinCode affiche en direct l'étape en cours, le temps écoulé, l'arrivée de la réponse du modèle et la sortie utile des commandes exécutées. Utilisez `Ctrl+C` pour interrompre le travail.
 
 - `/new` : repartir sur une nouvelle session pour ce projet ;
 - `/model` : charger les modèles disponibles avec votre forfait ;

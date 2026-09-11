@@ -5,7 +5,7 @@ export type ProcessResult = { stdout: string; stderr: string; code: number };
 export function runProcess(
   command: string,
   args: string[],
-  options: { cwd: string; input?: string; timeoutMs?: number; shell?: boolean; signal?: AbortSignal },
+  options: { cwd: string; input?: string; timeoutMs?: number; shell?: boolean; signal?: AbortSignal; onOutput?: (chunk: string) => void },
 ): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
@@ -17,8 +17,16 @@ export function runProcess(
     let stdout = "";
     let stderr = "";
     const limit = 100_000;
-    child.stdout.on("data", (chunk) => { if (stdout.length < limit) stdout += String(chunk); });
-    child.stderr.on("data", (chunk) => { if (stderr.length < limit) stderr += String(chunk); });
+    child.stdout.on("data", (chunk) => {
+      const text = String(chunk);
+      if (stdout.length < limit) stdout += text;
+      options.onOutput?.(text);
+    });
+    child.stderr.on("data", (chunk) => {
+      const text = String(chunk);
+      if (stderr.length < limit) stderr += text;
+      options.onOutput?.(text);
+    });
     child.on("error", reject);
     const abort = () => child.kill();
     options.signal?.addEventListener("abort", abort, { once: true });

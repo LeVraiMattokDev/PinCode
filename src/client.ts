@@ -5,6 +5,13 @@ export type AgentMessage = { role: "user" | "assistant"; content: string };
 export type PinAiResponse = { text: string; remainingPercent: number | null };
 export type PinAiModel = { id: string; name: string; description: string | null; isDefault: boolean };
 export type ResponseEffort = "auto" | "minimal" | "low" | "medium" | "high";
+type StreamEvent = {
+  type?: string;
+  delta?: string;
+  response?: { output_text?: string };
+  usage?: { remaining_percent?: number | null };
+  error?: { message?: string };
+};
 
 export class PinAiClient {
   constructor(
@@ -35,6 +42,62 @@ export class PinAiClient {
     const text = body?.output_text || body?.output?.[0]?.content?.[0]?.text;
     if (!text) throw new Error("PinAI a renvoyé une réponse vide.");
     return { text, remainingPercent: body?.usage?.remaining_percent ?? null };
+  }
+
+  async respondStreaming(
+    input: AgentMessage[],
+    instructions: string,
+    signal?: AbortSignal,
+    assistantId: string | null = null,
+    effort: ResponseEffort = "medium",
+    onDelta?: (text: string) => void,
+  ): Promise<PinAiResponse> {
+    const token = await this.tokenProvider(this.config);
+    const response = await fetch(new URL("/api/v1/responses", this.config.baseUrl), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "PinCode/0.3" },
+      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 4096, effort, session_id: sessionId(input), stream: true }),
+      signal,
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null) as null | { error?: { message?: string } };
+      if (response.status === 401) throw new Error("Votre session PinAI n'est plus valide. Lancez `pincode login`.");
+      if (response.status === 402) throw new Error("Vous avez atteint votre limite d'utilisation actuelle.");
+      if (response.status === 429) throw new Error("PinAI reçoit trop de demandes. Réessayez dans un instant.");
+      throw new Error(body?.error?.message || "PinAI est momentanément indisponible.");
+    }
+    if (!response.body) throw new Error("PinAI n'a pas ouvert le flux de réponse.");
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let output = "";
+    let remainingPercent: number | null = null;
+    const consume = (line: string) => {
+      if (!line.trim()) return;
+      const event = JSON.parse(line) as StreamEvent;
+      if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
+        output += event.delta;
+        onDelta?.(output);
+      } else if (event.type === "response.completed") {
+        output = event.response?.output_text ?? output;
+        remainingPercent = event.usage?.remaining_percent ?? null;
+      } else if (event.type === "error") {
+        throw new Error(event.error?.message || "PinAI a interrompu la réponse.");
+      }
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) consume(line);
+      if (done) break;
+    }
+    consume(buffer);
+    if (!output) throw new Error("PinAI a renvoyé une réponse vide.");
+    return { text: output, remainingPercent };
   }
 
   async models(): Promise<PinAiModel[]> {

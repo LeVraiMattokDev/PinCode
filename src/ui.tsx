@@ -3,7 +3,7 @@ import { Box, Text, useApp, useInput } from "ink";
 import TextInput from "ink-text-input";
 import type { PinAiClient, PinAiModel } from "./client.js";
 import { runAgent } from "./agent.js";
-import { commandCompletions, commandHelp, effortLabels, effortSelection, modelSelection, modelsText } from "./commands.js";
+import { commandCompletions, commandHelp, completionDescription, effortLabels, effortSelection, modelSelection, modelsText } from "./commands.js";
 import type { PermissionMode } from "./permissions.js";
 import { loadSession, resetSession, saveSession, type Session } from "./session.js";
 
@@ -20,9 +20,21 @@ export function App({ client, workspace, initialMode }: Props) {
   const [confirmation, setConfirmation] = useState<{ question: string; resolve: (answer: boolean) => void } | null>(null);
   const [controller, setController] = useState<AbortController | null>(null);
   const [modelsCache, setModelsCache] = useState<PinAiModel[]>([]);
+  const [completionIndex, setCompletionIndex] = useState(0);
+  const [activity, setActivity] = useState("");
+  const [activityTick, setActivityTick] = useState(0);
   const completions = commandCompletions(input, modelsCache);
+  const visibleCompletions = completions.slice(0, 6);
 
   useEffect(() => { void loadSession(workspace).then(setSession); }, [workspace]);
+  useEffect(() => { setCompletionIndex(0); }, [input]);
+  useEffect(() => {
+    if (!busy) return;
+    const startedAt = Date.now();
+    setActivityTick(0);
+    const timer = setInterval(() => setActivityTick(Date.now() - startedAt), 120);
+    return () => clearInterval(timer);
+  }, [busy]);
   useEffect(() => {
     let active = true;
     void client.models()
@@ -41,8 +53,12 @@ export function App({ client, workspace, initialMode }: Props) {
   }, [client]);
 
   useInput((key, info) => {
-    if (info.tab && !busy && !confirmation && completions.length > 0) {
-      setInput(completions[0] ?? input);
+    if ((info.downArrow || info.upArrow) && !busy && !confirmation && visibleCompletions.length > 0) {
+      setCompletionIndex((current) => (current + (info.downArrow ? 1 : -1) + visibleCompletions.length) % visibleCompletions.length);
+      return;
+    }
+    if (info.tab && !busy && !confirmation && visibleCompletions.length > 0) {
+      setInput(visibleCompletions[completionIndex] ?? visibleCompletions[0] ?? input);
       return;
     }
     if (info.ctrl && key === "c") {
@@ -50,6 +66,7 @@ export function App({ client, workspace, initialMode }: Props) {
         confirmation?.resolve(false);
         setConfirmation(null);
         controller?.abort();
+        setActivity("");
         setLines((current) => [...current.filter((line) => line.kind !== "status"), { kind: "status", text: "Génération arrêtée." }]);
       }
       else exit();
@@ -70,23 +87,23 @@ export function App({ client, workspace, initialMode }: Props) {
       const next = await resetSession(workspace); setSession(next); setLines([]); return;
     }
     if (prompt === "/help" || prompt === "/commands") { setLines((current) => [...current, { kind: "assistant", text: commandHelp }]); return; }
-    if (prompt === "/clear") { setLines([]); return; }
+    if (prompt === "/clear") { clearTerminal(); setLines([]); return; }
     if (prompt === "/status") {
       setLines((current) => [...current, { kind: "status", text: `Projet : ${workspace}\nModèle : ${session.assistantName ?? "Automatique"}\nEffort : ${effortLabels[session.effort ?? "medium"]}\nMode : ${mode}` }]);
       return;
     }
     if (prompt === "/whoami") {
-      setBusy(true);
+      setActivity("Lecture du compte PinAI"); setBusy(true);
       try {
         const profile = await client.profile();
         setLines((current) => [...current, { kind: "status", text: `Connecté : ${profile.name || profile.email} <${profile.email}>` }]);
       } catch (error) {
         setLines((current) => [...current, { kind: "error", text: error instanceof Error ? error.message : "Compte PinAI inaccessible." }]);
-      } finally { setBusy(false); }
+      } finally { setBusy(false); setActivity(""); }
       return;
     }
     if (prompt === "/model" || prompt.startsWith("/model ")) {
-      setBusy(true);
+      setActivity("Chargement des modèles disponibles"); setBusy(true);
       try {
         const models = await client.models();
         setModelsCache(models);
@@ -104,7 +121,7 @@ export function App({ client, workspace, initialMode }: Props) {
         }
       } catch (error) {
         setLines((current) => [...current, { kind: "error", text: error instanceof Error ? error.message : "Impossible de charger les modèles." }]);
-      } finally { setBusy(false); }
+      } finally { setBusy(false); setActivity(""); }
       return;
     }
     if (prompt === "/effort" || prompt.startsWith("/effort ")) {
@@ -128,17 +145,17 @@ export function App({ client, workspace, initialMode }: Props) {
       return;
     }
     const abort = new AbortController();
-    setController(abort); setBusy(true); setLines((current) => [...current, { kind: "user", text: prompt }]);
+    setController(abort); setActivity("PinCode analyse la demande"); setBusy(true); setLines((current) => [...current, { kind: "user", text: prompt }]);
     try {
       const result = await runAgent(client, session, prompt, workspace, mode, {
         confirm,
-        activity: (text) => setLines((current) => [...current.filter((line) => line.kind !== "status"), { kind: "status", text }]),
+        activity: setActivity,
       }, abort.signal);
       setLines((current) => [...current.filter((line) => line.kind !== "status"), { kind: "assistant", text: result.message }]);
     } catch (error) {
       if (abort.signal.aborted) return;
       setLines((current) => [...current.filter((line) => line.kind !== "status"), { kind: "error", text: error instanceof Error ? error.message : "Une erreur est survenue." }]);
-    } finally { setBusy(false); setController(null); }
+    } finally { setBusy(false); setController(null); setActivity(""); }
   }
 
   return (
@@ -154,10 +171,29 @@ export function App({ client, workspace, initialMode }: Props) {
           <Box borderStyle="round" borderColor={busy ? "yellow" : "gray"} paddingX={1}>
             <Text color="#dc6645">› </Text><TextInput value={input} onChange={setInput} onSubmit={(value) => void submit(value)} placeholder={busy ? "PinCode travaille… Ctrl+C pour arrêter" : "Demandez une modification…"} />
           </Box>
-          {completions.length > 0 ? <Text dimColor>Tab → {completions.slice(0, 4).map((completion) => completion.trim()).join("  ·  ")}</Text> : null}
+          {busy ? <Text color="yellow">{["·", "•", "●", "•"][Math.floor(activityTick / 120) % 4]} {activity || "PinCode travaille"} · {formatDuration(activityTick)}</Text> : null}
+          {!busy && visibleCompletions.length > 0 ? (
+            <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
+              {visibleCompletions.map((completion, index) => (
+                <Text key={completion} color={index === completionIndex ? "cyan" : undefined}>
+                  {index === completionIndex ? "› " : "  "}<Text bold={index === completionIndex}>{completion.trim()}</Text><Text dimColor>  {completionDescription(completion)}</Text>
+                </Text>
+              ))}
+              <Text dimColor>↑↓ choisir · Tab compléter · Entrée exécuter</Text>
+            </Box>
+          ) : null}
         </>
       )}
       <Text dimColor>/model choisir · /effort régler · /help commandes · /new nouvelle session · Ctrl+C arrêter</Text>
     </Box>
   );
+}
+
+function formatDuration(milliseconds: number) {
+  const seconds = Math.floor(milliseconds / 1000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+export function clearTerminal() {
+  if (process.stdout.isTTY) process.stdout.write("\u001B[2J\u001B[3J\u001B[H");
 }

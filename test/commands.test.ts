@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commandCompletions, effortSelection, modelSelection, modelsText } from "../src/commands.js";
+import { commandCompletions, completionDescription, effortSelection, modelSelection, modelsText } from "../src/commands.js";
 
 const models = [
   { id: "rabbit-fast", name: "Rabbit Fast", description: "Rapide", isDefault: true },
@@ -39,4 +39,9 @@ test("Tab complète les commandes et leurs valeurs", () => {
   assert.deepEqual(commandCompletions("/effort é", models), ["/effort équilibré"]);
   assert.deepEqual(commandCompletions("/model Rabbit D", models), ["/model Rabbit Deep"]);
   assert.deepEqual(commandCompletions("bonjour", models), []);
+});
+
+test("le menu d'autocomplétion explique chaque commande", () => {
+  assert.equal(completionDescription("/model "), "Choisir le modèle");
+  assert.equal(completionDescription("/effort approfondi"), "Régler la profondeur de réflexion");
 });

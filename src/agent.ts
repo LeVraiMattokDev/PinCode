@@ -96,7 +96,17 @@ export async function runAgent(
   let invalidResponses = 0;
   for (let turn = 0; turn < 30; turn += 1) {
     hooks.activity(turn === 0 ? "PinCode analyse la demande" : "PinCode poursuit le travail");
-    const response = await client.respond(compactHistory(session.messages), instructions, signal, session.assistantId ?? null, session.effort ?? "medium");
+    const response = await client.respondStreaming(
+      compactHistory(session.messages),
+      instructions,
+      signal,
+      session.assistantId ?? null,
+      session.effort ?? "medium",
+      (partial) => {
+        const tool = partial.match(/"tool"\s*:\s*"([^"]+)/)?.[1];
+        hooks.activity(tool ? `Préparation de l'action ${tool}` : `PinCode réfléchit · ${partial.length} caractères reçus`);
+      },
+    );
     const envelope = extractEnvelope(response.text);
     session.messages.push({ role: "assistant", content: response.text });
     await saveSession(session);
@@ -117,6 +127,7 @@ export async function runAgent(
     if (envelope.type === "final") return { message: envelope.message, remainingPercent: response.remainingPercent };
 
     try {
+      hooks.activity(`Action locale : ${envelope.tool}`);
       const result = await executeTool(
         { type: "tool", tool: envelope.tool, arguments: envelope.arguments ?? {} },
         { workspace, mode, confirm: hooks.confirm, activity: hooks.activity, signal },

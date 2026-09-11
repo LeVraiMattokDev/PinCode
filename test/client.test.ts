@@ -57,3 +57,23 @@ test("une session expirée explique comment recharger les modèles", async () =>
   const client = new PinAiClient({ baseUrl: "https://ai.example", clientId: "pincode-cli" }, async () => "oauth-test");
   await assert.rejects(() => client.models(), /pincode login.*\/model/i);
 });
+
+test("le client diffuse la progression avant de rendre la réponse complète", async () => {
+  const encoder = new TextEncoder();
+  globalThis.fetch = async (_input, init) => {
+    assert.equal(JSON.parse(String(init?.body)).stream, true);
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('{"type":"response.output_text.delta","delta":"{\\"type\\":\\"final\\","}\n'));
+        controller.enqueue(encoder.encode('{"type":"response.output_text.delta","delta":"\\"message\\":\\"Terminé\\"}"}\n'));
+        controller.enqueue(encoder.encode('{"type":"response.completed","response":{"output_text":"{\\"type\\":\\"final\\",\\"message\\":\\"Terminé\\"}"},"usage":{"remaining_percent":72}}\n'));
+        controller.close();
+      },
+    }));
+  };
+  const progress: string[] = [];
+  const client = new PinAiClient({ baseUrl: "https://ai.example", clientId: "pincode-cli" }, async () => "oauth-test");
+  const result = await client.respondStreaming([{ role: "user", content: "Continue" }], "Instructions", undefined, null, "medium", (text) => progress.push(text));
+  assert.deepEqual(progress, ['{"type":"final",', '{"type":"final","message":"Terminé"}']);
+  assert.deepEqual(result, { text: '{"type":"final","message":"Terminé"}', remainingPercent: 72 });
+});

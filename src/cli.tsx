@@ -1,6 +1,6 @@
 import React from "react";
 import { render } from "ink";
-import { App } from "./ui.js";
+import { App, clearTerminal } from "./ui.js";
 import { PinAiClient } from "./client.js";
 import { loadConfig, normalizeBaseUrl, saveConfig } from "./config.js";
 import { login, logout } from "./oauth.js";
@@ -43,6 +43,7 @@ async function main() {
   const modeValue = valueAfter(args, "--mode") || "workspace";
   if (!["read-only", "workspace", "autonomous"].includes(modeValue)) throw new Error("Mode invalide.");
   const workspace = await findWorkspace(valueAfter(args, "--cwd") || process.cwd());
+  clearTerminal();
   render(<App client={new PinAiClient(config)} workspace={workspace} initialMode={modeValue as PermissionMode} />);
 }
 

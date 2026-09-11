@@ -117,7 +117,17 @@ async function runProjectCommand(args: Record<string, unknown>, context: ToolCon
   context.activity(`Exécution de ${input.command.slice(0, 80)}`);
   const shell = process.platform === "win32" ? process.env.ComSpec || "cmd.exe" : "/bin/sh";
   const shellArgs = process.platform === "win32" ? ["/d", "/s", "/c", input.command] : ["-lc", input.command];
-  const result = await runProcess(shell, shellArgs, { cwd: context.workspace, timeoutMs: input.timeout_ms, signal: context.signal });
+  let latestOutput = "";
+  const result = await runProcess(shell, shellArgs, {
+    cwd: context.workspace,
+    timeoutMs: input.timeout_ms,
+    signal: context.signal,
+    onOutput: (chunk) => {
+      latestOutput = `${latestOutput}${chunk}`.slice(-240).trim();
+      const lastLine = latestOutput.split(/\r?\n/).filter(Boolean).at(-1);
+      context.activity(lastLine ? `Exécution de ${input.command.slice(0, 55)}\n${lastLine.slice(0, 100)}` : `Exécution de ${input.command.slice(0, 80)}`);
+    },
+  });
   return `code=${result.code}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
 }
 
