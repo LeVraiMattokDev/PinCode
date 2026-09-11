@@ -15,8 +15,7 @@ type ModelEnvelope =
   | { type: "tool"; tool: string; arguments?: Record<string, unknown> }
   | { type: "final"; message: string };
 
-function extractEnvelope(text: string): ModelEnvelope | null {
-  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+function parseEnvelopeJson(cleaned: string): ModelEnvelope | null {
   try {
     const value = JSON.parse(cleaned) as unknown;
     if (!value || typeof value !== "object") return null;
@@ -29,6 +28,38 @@ function extractEnvelope(text: string): ModelEnvelope | null {
   }
 }
 
+export function extractEnvelope(text: string): ModelEnvelope | null {
+  const withoutThinking = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const direct = parseEnvelopeJson(withoutThinking.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
+  if (direct) return direct;
+
+  // Certains modèles ajoutent une courte phrase ou leur raisonnement avant le
+  // JSON demandé. On récupère le premier objet JSON équilibré valide sans
+  // confondre les accolades présentes dans du code affiché.
+  for (let start = withoutThinking.indexOf("{"); start >= 0; start = withoutThinking.indexOf("{", start + 1)) {
+    let depth = 0;
+    let quoted = false;
+    let escaped = false;
+    for (let index = start; index < withoutThinking.length; index += 1) {
+      const char = withoutThinking[index];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') quoted = false;
+        continue;
+      }
+      if (char === '"') quoted = true;
+      else if (char === "{") depth += 1;
+      else if (char === "}" && --depth === 0) {
+        const parsed = parseEnvelopeJson(withoutThinking.slice(start, index + 1));
+        if (parsed) return parsed;
+        break;
+      }
+    }
+  }
+  return null;
+}
+
 function baseInstructions(workspace: string, instructions: string) {
   return `Tu es PinCode, l'agent de programmation de PinAI. Tu travailles dans le projet « ${basename(workspace)} ».
 
@@ -38,6 +69,9 @@ Règles impératives :
 - utilise les outils locaux, puis vérifie les changements ;
 - demande une confirmation quand l'outil l'exige ;
 - ne prétends jamais avoir exécuté une action qui n'a pas été exécutée ;
+- tu as réellement accès au système de fichiers du projet grâce aux outils ci-dessous ;
+- quand l'utilisateur demande de créer ou modifier un fichier, utilise obligatoirement un outil au lieu de lui donner des commandes à exécuter lui-même ;
+- ne dis jamais que tu n'as pas accès aux fichiers ou que l'utilisateur doit appliquer tes changements à ta place ;
 - réponds uniquement avec le format JSON décrit ci-dessous.
 
 ${toolDocumentation}
@@ -59,6 +93,7 @@ export async function runAgent(
   session.messages.push({ role: "user", content: prompt });
   await saveSession(session);
 
+  let invalidResponses = 0;
   for (let turn = 0; turn < 30; turn += 1) {
     hooks.activity(turn === 0 ? "PinCode analyse la demande" : "PinCode poursuit le travail");
     const response = await client.respond(compactHistory(session.messages), instructions, signal, session.assistantId ?? null, session.effort ?? "medium");
@@ -66,7 +101,19 @@ export async function runAgent(
     session.messages.push({ role: "assistant", content: response.text });
     await saveSession(session);
 
-    if (!envelope) return { message: response.text, remainingPercent: response.remainingPercent };
+    if (!envelope) {
+      invalidResponses += 1;
+      if (invalidResponses >= 3) {
+        throw new Error("Le modèle sélectionné n'a pas suivi le protocole de PinCode. Essayez le modèle Automatique ou relancez la demande.");
+      }
+      session.messages.push({
+        role: "user",
+        content: "Réponse invalide : tu dois agir avec les outils locaux et répondre uniquement avec un objet JSON du protocole PinCode. Ne demande pas à l'utilisateur d'exécuter les changements à ta place. Reprends maintenant la demande en utilisant un outil.",
+      });
+      await saveSession(session);
+      continue;
+    }
+    invalidResponses = 0;
     if (envelope.type === "final") return { message: envelope.message, remainingPercent: response.remainingPercent };
 
     try {

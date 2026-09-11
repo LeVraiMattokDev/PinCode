@@ -1,5 +1,5 @@
-import { readdir, readFile } from "node:fs/promises";
-import { relative } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, relative } from "node:path";
 import { z } from "zod";
 import { commandAllowedReadOnly, commandNeedsApproval, isDestructiveCommand, type PermissionMode } from "./permissions.js";
 import { runProcess } from "./process.js";
@@ -9,6 +9,7 @@ export const toolDocumentation = `Outils locaux disponibles :
 - list_files {"path":"."}
 - read_file {"path":"src/app.ts","start":1,"end":240}
 - search {"query":"terme","path":"src"}
+- write_file {"path":"nouveau-dossier/index.html","content":"contenu complet"} (nouveaux fichiers uniquement ; crée aussi les dossiers parents)
 - apply_patch {"patch":"diff unifié commençant par *** Begin Patch n'est PAS accepté ; utilise un diff git standard avec --- a/... et +++ b/..."}
 - run_command {"command":"npm test"}
 - git_status {}
@@ -38,11 +39,30 @@ export async function executeTool(request: ToolRequest, context: ToolContext) {
     case "list_files": return listFiles(request.arguments, context);
     case "read_file": return readProjectFile(request.arguments, context);
     case "search": return searchProject(request.arguments, context);
+    case "write_file": return writeProjectFile(request.arguments, context);
     case "apply_patch": return applyProjectPatch(request.arguments, context);
     case "run_command": return runProjectCommand(request.arguments, context);
     case "git_status": return gitStatus(context);
     default: throw new Error(`Outil inconnu : ${request.tool}`);
   }
+}
+
+async function writeProjectFile(args: Record<string, unknown>, context: ToolContext) {
+  if (context.mode === "read-only") throw new Error("Le mode lecture seule interdit les modifications.");
+  const input = z.object({ path: z.string().min(1), content: z.string().max(500_000) }).parse(args);
+  const target = resolveInWorkspace(context.workspace, input.path);
+  assertReadable(target);
+  context.activity(`Création de ${relative(context.workspace, target)}`);
+  await mkdir(dirname(target), { recursive: true });
+  try {
+    await writeFile(target, input.content, { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error("Ce fichier existe déjà. Lis-le puis utilise apply_patch pour le modifier.");
+    }
+    throw error;
+  }
+  return `Fichier créé : ${relative(context.workspace, target)}`;
 }
 
 async function listFiles(args: Record<string, unknown>, context: ToolContext) {
