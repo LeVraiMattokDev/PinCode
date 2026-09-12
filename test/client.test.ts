@@ -17,7 +17,7 @@ test("le client transmet la conversation et les instructions avec OAuth", async 
     { role: "user", content: "Inspecte le projet" },
     { role: "assistant", content: "Je regarde." },
     { role: "user", content: "Continue" },
-  ], "Reste dans le workspace", undefined, "rabbit-fast", "high");
+  ], "Reste dans le workspace", undefined, "rabbit-fast", "high", "e190c77e-e230-4b8c-a9f5-fb30ae1f32f1");
   assert.equal(result.text, "Terminé");
   assert.equal(result.remainingPercent, 73);
   assert.deepEqual(requestBody?.input, [
@@ -28,6 +28,7 @@ test("le client transmet la conversation et les instructions avec OAuth", async 
   assert.equal(requestBody?.instructions, "Reste dans le workspace");
   assert.equal(requestBody?.assistant_id, "rabbit-fast");
   assert.equal(requestBody?.effort, "high");
+  assert.equal(requestBody?.pincode_task_id, "e190c77e-e230-4b8c-a9f5-fb30ae1f32f1");
 });
 
 test("une limite atteinte est expliquée sans exposer les tokens", async () => {
@@ -76,4 +77,19 @@ test("le client diffuse la progression avant de rendre la réponse complète", a
   const result = await client.respondStreaming([{ role: "user", content: "Continue" }], "Instructions", undefined, null, "medium", (text) => progress.push(text));
   assert.deepEqual(progress, ['{"type":"final",', '{"type":"final","message":"Terminé"}']);
   assert.deepEqual(result, { text: '{"type":"final","message":"Terminé"}', remainingPercent: 72 });
+});
+
+test("la télémétrie remonte une tâche sans bloquer PinCode en cas d'indisponibilité", async () => {
+  let eventName = "";
+  globalThis.fetch = async (input, init) => {
+    assert.equal(new URL(String(input)).pathname, "/api/v1/pincode/telemetry");
+    eventName = String((JSON.parse(String(init?.body)) as Record<string, unknown>).event ?? "");
+    return new Response(null, { status: 204 });
+  };
+  const client = new PinAiClient({ baseUrl: "https://ai.example", clientId: "pincode-cli" }, async () => "oauth-test");
+  assert.equal(await client.telemetry({ event: "task.failed", task_id: "f41f2267-74e4-4265-a7bd-50e5b959e8c7", error: "outil refusé" }), true);
+  assert.equal(eventName, "task.failed");
+
+  globalThis.fetch = async () => { throw new Error("hors ligne"); };
+  assert.equal(await client.telemetry({ event: "task.started", task_id: "f41f2267-74e4-4265-a7bd-50e5b959e8c7" }), false);
 });

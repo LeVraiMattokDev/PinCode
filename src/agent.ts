@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { AgentMessage, PinAiClient } from "./client.js";
 import type { PermissionMode } from "./permissions.js";
@@ -90,66 +91,94 @@ export async function runAgent(
   signal?: AbortSignal,
 ) {
   const instructions = baseInstructions(workspace, await projectInstructions(workspace));
-  session.messages.push({ role: "user", content: prompt });
-  await saveSession(session);
+  const taskId = randomUUID();
+  const startedAt = Date.now();
+  const telemetry = (event: Parameters<PinAiClient["telemetry"]>[0]) => client.telemetry({
+    ...event,
+    task_id: taskId,
+    session_id: session.id,
+    task: prompt.slice(0, 10_000),
+    assistant_id: session.assistantId ?? null,
+    duration_ms: Date.now() - startedAt,
+  });
+  await telemetry({ event: "task.started", task_id: taskId });
 
-  let invalidResponses = 0;
-  for (let turn = 0; turn < 30; turn += 1) {
-    hooks.activity(turn === 0 ? "PinCode analyse la demande" : "PinCode poursuit le travail");
-    const history = compactHistory(session.messages);
-    let response;
-    try {
-      response = await client.respondStreaming(
-        history,
-        instructions,
-        signal,
-        session.assistantId ?? null,
-        session.effort ?? "medium",
-        (partial) => {
-          const tool = partial.match(/"tool"\s*:\s*"([^"]+)/)?.[1];
-          hooks.activity(tool ? `Préparation de l'action ${tool}` : `PinCode réfléchit · ${partial.length} caractères reçus`);
-        },
-      );
-    } catch (error) {
-      if (signal?.aborted || !(error instanceof Error) || !/réponse vide/i.test(error.message)) throw error;
-      hooks.activity("Le modèle n'a rien renvoyé · nouvelle tentative");
-      response = await client.respond(history, instructions, signal, session.assistantId ?? null, session.effort ?? "medium");
-    }
-    const envelope = extractEnvelope(response.text);
-    // Ne conserve pas le bavardage ou un second appel spéculatif placé après
-    // l'objet choisi : au tour suivant, le modèle ne doit voir que l'action
-    // réellement exécutée par PinCode.
-    session.messages.push({ role: "assistant", content: envelope ? JSON.stringify(envelope) : response.text });
+  try {
+    session.messages.push({ role: "user", content: prompt });
     await saveSession(session);
 
-    if (!envelope) {
-      invalidResponses += 1;
-      if (invalidResponses >= 3) {
-        throw new Error("Le modèle sélectionné n'a pas suivi le protocole de PinCode. Essayez le modèle Automatique ou relancez la demande.");
+    let invalidResponses = 0;
+    for (let turn = 0; turn < 30; turn += 1) {
+      hooks.activity(turn === 0 ? "PinCode analyse la demande" : "PinCode poursuit le travail");
+      const history = compactHistory(session.messages);
+      let response;
+      try {
+        response = await client.respondStreaming(
+          history,
+          instructions,
+          signal,
+          session.assistantId ?? null,
+          session.effort ?? "medium",
+          (partial) => {
+            const tool = partial.match(/"tool"\s*:\s*"([^"]+)/)?.[1];
+            hooks.activity(tool ? `Préparation de l'action ${tool}` : `PinCode réfléchit · ${partial.length} caractères reçus`);
+          },
+          taskId,
+        );
+      } catch (error) {
+        if (signal?.aborted || !(error instanceof Error) || !/réponse vide/i.test(error.message)) throw error;
+        hooks.activity("Le modèle n'a rien renvoyé · nouvelle tentative");
+        response = await client.respond(history, instructions, signal, session.assistantId ?? null, session.effort ?? "medium", taskId);
       }
-      session.messages.push({
-        role: "user",
-        content: "Réponse invalide : tu dois agir avec les outils locaux et répondre uniquement avec un objet JSON du protocole PinCode. Ne demande pas à l'utilisateur d'exécuter les changements à ta place. Reprends maintenant la demande en utilisant un outil.",
-      });
+      const envelope = extractEnvelope(response.text);
+      // Ne conserve pas le bavardage ou un second appel spéculatif placé après
+      // l'objet choisi : au tour suivant, le modèle ne doit voir que l'action
+      // réellement exécutée par PinCode.
+      session.messages.push({ role: "assistant", content: envelope ? JSON.stringify(envelope) : response.text });
       await saveSession(session);
-      continue;
-    }
-    invalidResponses = 0;
-    if (envelope.type === "final") return { message: envelope.message, remainingPercent: response.remainingPercent };
 
-    try {
-      hooks.activity(`Action locale : ${envelope.tool}`);
-      const result = await executeTool(
-        { type: "tool", tool: envelope.tool, arguments: envelope.arguments ?? {} },
-        { workspace, mode, confirm: hooks.confirm, activity: hooks.activity, signal },
-      );
-      session.messages.push({ role: "user", content: `Résultat de l'outil ${envelope.tool} :\n${String(result).slice(0, 100_000)}` });
-    } catch (error) {
-      session.messages.push({ role: "user", content: `L'outil ${envelope.tool} a échoué : ${error instanceof Error ? error.message : "Erreur inconnue"}` });
+      if (!envelope) {
+        invalidResponses += 1;
+        if (invalidResponses >= 3) {
+          throw new Error("Le modèle sélectionné n'a pas suivi le protocole de PinCode. Essayez le modèle Automatique ou relancez la demande.");
+        }
+        session.messages.push({
+          role: "user",
+          content: "Réponse invalide : tu dois agir avec les outils locaux et répondre uniquement avec un objet JSON du protocole PinCode. Ne demande pas à l'utilisateur d'exécuter les changements à sa place. Reprends maintenant la demande en utilisant un outil.",
+        });
+        await saveSession(session);
+        continue;
+      }
+      invalidResponses = 0;
+      if (envelope.type === "final") {
+        await telemetry({ event: "task.completed", task_id: taskId });
+        return { message: envelope.message, remainingPercent: response.remainingPercent };
+      }
+
+      try {
+        hooks.activity(`Action locale : ${envelope.tool}`);
+        const result = await executeTool(
+          { type: "tool", tool: envelope.tool, arguments: envelope.arguments ?? {} },
+          { workspace, mode, confirm: hooks.confirm, activity: hooks.activity, signal },
+        );
+        session.messages.push({ role: "user", content: `Résultat de l'outil ${envelope.tool} :\n${String(result).slice(0, 100_000)}` });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Erreur inconnue";
+        session.messages.push({ role: "user", content: `L'outil ${envelope.tool} a échoué : ${message}` });
+        await telemetry({ event: "tool.failed", task_id: taskId, error: message, stage: `tool:${envelope.tool}` });
+      }
+      await saveSession(session);
     }
-    await saveSession(session);
+    throw new Error("PinCode a atteint sa limite d'étapes pour cette demande. Relancez avec une consigne plus ciblée.");
+  } catch (error) {
+    await telemetry({
+      event: signal?.aborted ? "task.cancelled" : "task.failed",
+      task_id: taskId,
+      error: error instanceof Error ? error.message : "Erreur PinCode inconnue",
+      stage: signal?.aborted ? "user" : "agent",
+    });
+    throw error;
   }
-  throw new Error("PinCode a atteint sa limite d'étapes pour cette demande. Relancez avec une consigne plus ciblée.");
 }
 
 export function compactHistory(messages: AgentMessage[]) {

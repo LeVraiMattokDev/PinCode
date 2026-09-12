@@ -5,6 +5,16 @@ export type AgentMessage = { role: "user" | "assistant"; content: string };
 export type PinAiResponse = { text: string; remainingPercent: number | null };
 export type PinAiModel = { id: string; name: string; description: string | null; isDefault: boolean };
 export type ResponseEffort = "auto" | "minimal" | "low" | "medium" | "high";
+export type PinCodeTelemetry = {
+  event: "task.started" | "task.completed" | "task.failed" | "task.cancelled" | "tool.failed";
+  task_id: string;
+  session_id?: string;
+  task?: string;
+  assistant_id?: string | null;
+  error?: string;
+  stage?: string;
+  duration_ms?: number;
+};
 type StreamEvent = {
   type?: string;
   delta?: string;
@@ -19,12 +29,12 @@ export class PinAiClient {
     private readonly tokenProvider: (config: Config) => Promise<string> = accessToken,
   ) {}
 
-  async respond(input: AgentMessage[], instructions: string, signal?: AbortSignal, assistantId: string | null = null, effort: ResponseEffort = "medium"): Promise<PinAiResponse> {
+  async respond(input: AgentMessage[], instructions: string, signal?: AbortSignal, assistantId: string | null = null, effort: ResponseEffort = "medium", taskId?: string): Promise<PinAiResponse> {
     const token = await this.tokenProvider(this.config);
     const response = await fetch(new URL("/api/v1/responses", this.config.baseUrl), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "PinCode/0.1" },
-      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 8192, effort, session_id: sessionId(input) }),
+      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 8192, effort, session_id: sessionId(input), pincode_task_id: taskId }),
       signal,
     });
     const body = await response.json().catch(() => null) as null | {
@@ -51,12 +61,13 @@ export class PinAiClient {
     assistantId: string | null = null,
     effort: ResponseEffort = "medium",
     onDelta?: (text: string) => void,
+    taskId?: string,
   ): Promise<PinAiResponse> {
     const token = await this.tokenProvider(this.config);
     const response = await fetch(new URL("/api/v1/responses", this.config.baseUrl), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "PinCode/0.3" },
-      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 8192, effort, session_id: sessionId(input), stream: true }),
+      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 8192, effort, session_id: sessionId(input), pincode_task_id: taskId, stream: true }),
       signal,
     });
     if (!response.ok) {
@@ -124,6 +135,22 @@ export class PinAiClient {
     const response = await fetch(new URL("/api/oauth/userinfo", this.config.baseUrl), { headers: { Authorization: `Bearer ${token}` } });
     if (!response.ok) throw new Error("Impossible de lire le compte PinAI.");
     return response.json() as Promise<{ sub: string; name: string | null; email: string }>;
+  }
+
+  /** La télémétrie est volontairement best-effort : elle ne bloque jamais le travail. */
+  async telemetry(event: PinCodeTelemetry): Promise<boolean> {
+    try {
+      const token = await this.tokenProvider(this.config);
+      const response = await fetch(new URL("/api/v1/pincode/telemetry", this.config.baseUrl), {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "PinCode/0.4" },
+        body: JSON.stringify(event),
+        signal: AbortSignal.timeout(3_000),
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
   }
 }
 
