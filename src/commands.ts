@@ -4,7 +4,10 @@ import type { ResponseEffort } from "./client.js";
 export const commandHelp = [
   "/model — voir les modèles disponibles",
   "/model <numéro ou nom> — choisir un modèle",
-  "/model auto — revenir au choix automatique",
+  "/plan <demande> — préparer un plan sans modifier les fichiers",
+  "/diff — consulter les changements Git",
+  "/sessions — voir les sessions sauvegardées",
+  "/resume <identifiant> — reprendre une session",
   "/effort <rapide|équilibré|approfondi> — régler la profondeur",
   "/mode <read-only|workspace|autonomous> — changer les permissions",
   "/whoami — afficher le compte PinAI connecté",
@@ -14,9 +17,13 @@ export const commandHelp = [
   "/quit — quitter PinCode",
 ].join("\n");
 
-const commands = ["/model ", "/effort ", "/mode ", "/whoami", "/status", "/new", "/clear", "/help", "/quit"];
+const commands = ["/model ", "/effort ", "/mode ", "/plan ", "/diff", "/sessions", "/resume ", "/whoami", "/status", "/new", "/clear", "/help", "/quit"];
 
 const descriptions: Record<string, string> = {
+  "/plan": "Préparer un plan en lecture seule",
+  "/diff": "Consulter les changements Git",
+  "/sessions": "Lister les sessions du projet",
+  "/resume": "Reprendre une session sauvegardée",
   "/model": "Choisir le modèle",
   "/effort": "Régler la profondeur de réflexion",
   "/mode": "Changer les permissions",
@@ -52,7 +59,6 @@ export function commandCompletions(input: string, models: PinAiModel[] = []) {
 
 function uniqueModelNames(models: PinAiModel[]) {
   const names = new Map<string, string>();
-  names.set("auto", "auto");
   for (const model of models) {
     const name = model.name.trim();
     if (!name) continue;
@@ -81,9 +87,9 @@ export function effortSelection(value: string): ResponseEffort | undefined {
   return aliases[normalized];
 }
 
-export function modelSelection(models: PinAiModel[], query: string): PinAiModel | null | undefined {
+export function modelSelection(models: PinAiModel[], query: string): PinAiModel | undefined {
   const wanted = query.trim();
-  if (["auto", "automatic", "automatique", "0"].includes(wanted.toLowerCase())) return null;
+  if (["auto", "automatic", "automatique", "0"].includes(wanted.toLowerCase())) return undefined;
   const number = Number.parseInt(wanted, 10);
   if (String(number) === wanted && number >= 1) return models[number - 1];
   return models.find((model) => model.id === wanted || model.name.toLocaleLowerCase("fr") === wanted.toLocaleLowerCase("fr"));
@@ -91,7 +97,6 @@ export function modelSelection(models: PinAiModel[], query: string): PinAiModel 
 
 export function modelsText(models: PinAiModel[], activeId: string | null) {
   const rows = [
-    `0. Automatique${activeId === null ? "  ✓ actif" : ""}`,
     ...models.map((model, index) => `${index + 1}. ${model.name}${model.isDefault ? "  · par défaut" : ""}${model.id === activeId ? "  ✓ actif" : ""}${model.description ? `\n   ${model.description}` : ""}`),
   ];
   return `Modèles disponibles avec votre forfait :\n${rows.join("\n")}\n\nChoisissez avec /model <numéro>, par exemple /model 1.`;

@@ -14,9 +14,10 @@ test("un modèle se choisit par numéro, nom ou identifiant", () => {
   assert.equal(modelSelection(models, "inconnu"), undefined);
 });
 
-test("auto rétablit le routage automatique", () => {
-  assert.equal(modelSelection(models, "auto"), null);
-  assert.equal(modelSelection(models, "0"), null);
+test("le routage automatique ne peut plus être sélectionné", () => {
+  assert.equal(modelSelection(models, "auto"), undefined);
+  assert.equal(modelSelection(models, "0"), undefined);
+  assert.doesNotMatch(modelsText(models, null), /Automatique/);
 });
 
 test("la liste signale les modèles autorisés, le défaut et le choix actif", () => {
@@ -47,7 +48,7 @@ test("l'autocomplétion des modèles masque les identifiants internes et les dou
     { id: "rabbit-fast-secondary", name: "rabbit fast", description: null, isDefault: false },
   ];
   const completions = commandCompletions("/model ", duplicated);
-  assert.deepEqual(completions, ["/model auto", "/model Rabbit Fast", "/model Rabbit Deep"]);
+  assert.deepEqual(completions, ["/model Rabbit Fast", "/model Rabbit Deep"]);
   assert.equal(completions.some((completion) => completion.includes("rabbit-fast-secondary")), false);
 });
 

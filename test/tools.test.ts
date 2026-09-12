@@ -5,6 +5,20 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { executeTool } from "../src/tools.js";
 
+test("edit_file refuse les cibles ambiguës et conserve le reste du fichier", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "pincode-edit-test-"));
+  const context = { workspace, mode: "workspace" as const, confirm: async () => true, activity: () => undefined };
+  try {
+    await executeTool({ type: "tool", tool: "write_file", arguments: { path: "a.txt", content: "avant\nx x\naprès" } }, context);
+    const request = { type: "tool" as const, tool: "edit_file", arguments: { path: "a.txt", old_text: "x", new_text: "y" } };
+    await assert.rejects(() => executeTool(request, context), /Plusieurs occurrences/);
+    await assert.rejects(() => executeTool({ ...request, arguments: { ...request.arguments, old_text: "absent" } }, context), /n'existe pas/);
+    await assert.rejects(() => executeTool(request, { ...context, mode: "read-only" }), /lecture seule/);
+    await executeTool({ ...request, arguments: { ...request.arguments, old_text: "x x" } }, context);
+    assert.equal(await readFile(join(workspace, "a.txt"), "utf8"), "avant\ny\naprès");
+  } finally { await rm(workspace, { recursive: true, force: true }); }
+});
+
 test("write_file crée les dossiers parents et le fichier demandé", async () => {
   const workspace = await mkdtemp(join(tmpdir(), "pincode-write-test-"));
   try {

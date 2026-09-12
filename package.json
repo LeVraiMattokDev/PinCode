@@ -1,6 +1,6 @@
 {
   "name": "@pinai/pincode",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Agent de programmation PinAI dans le terminal",
   "type": "module",
   "bin": {

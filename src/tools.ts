@@ -8,6 +8,7 @@ import { assertReadable, resolveInWorkspace } from "./workspace.js";
 export const toolDocumentation = `Outils locaux disponibles :
 - list_files {"path":"."}
 - read_file {"path":"src/app.ts","start":1,"end":240}
+- edit_file {"path":"src/app.ts","old_text":"texte exact à remplacer","new_text":"nouveau texte"} (une seule occurrence attendue, sinon préciser le contexte)
 - search {"query":"terme","path":"src"}
 - write_file {"path":"nouveau-dossier/index.html","content":"contenu complet","overwrite":false} (crée aussi les dossiers parents ; mets overwrite à true uniquement après avoir lu un fichier existant)
 - apply_patch {"patch":"diff unifié commençant par *** Begin Patch n'est PAS accepté ; utilise un diff git standard avec --- a/... et +++ b/..."}
@@ -38,6 +39,7 @@ export async function executeTool(request: ToolRequest, context: ToolContext) {
   switch (request.tool) {
     case "list_files": return listFiles(request.arguments, context);
     case "read_file": return readProjectFile(request.arguments, context);
+    case "edit_file": return editProjectFile(request.arguments, context);
     case "search": return searchProject(request.arguments, context);
     case "write_file": return writeProjectFile(request.arguments, context);
     case "apply_patch": return applyProjectPatch(request.arguments, context);
@@ -45,6 +47,21 @@ export async function executeTool(request: ToolRequest, context: ToolContext) {
     case "git_status": return gitStatus(context);
     default: throw new Error(`Outil inconnu : ${request.tool}`);
   }
+}
+
+async function editProjectFile(args: Record<string, unknown>, context: ToolContext) {
+  if (context.mode === "read-only") throw new Error("Le mode lecture seule interdit les modifications.");
+  const input = z.object({ path: z.string().min(1), old_text: z.string().min(1).max(200_000), new_text: z.string().max(200_000) }).parse(args);
+  const target = resolveInWorkspace(context.workspace, input.path);
+  assertReadable(target);
+  const content = await readFile(target, "utf8");
+  const index = content.indexOf(input.old_text);
+  if (index < 0) throw new Error("Le texte a changé ou n'existe pas. Relis le fichier avant de réessayer.");
+  if (content.indexOf(input.old_text, index + 1) >= 0) throw new Error("Plusieurs occurrences correspondent. Ajoute du contexte pour cibler une seule modification.");
+  context.signal?.throwIfAborted();
+  context.activity(`Modification de ${relative(context.workspace, target)}`);
+  await writeFile(target, content.slice(0, index) + input.new_text + content.slice(index + input.old_text.length), "utf8");
+  return `Fichier modifié : ${relative(context.workspace, target)}`;
 }
 
 async function writeProjectFile(args: Record<string, unknown>, context: ToolContext) {

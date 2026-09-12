@@ -99,11 +99,14 @@ Si un fournisseur ferme exceptionnellement un flux sans texte, PinCode retente a
 - `/new` : repartir sur une nouvelle session pour ce projet ;
 - `/model` : charger les modèles disponibles avec votre forfait ;
 - `/model 2` ou `/model Rabbit Fast` : choisir un modèle ;
-- `/model auto` : laisser PinAI choisir automatiquement ;
+- Un modèle explicite est requis avant la première demande ; ce choix est conservé avec les nouvelles sessions. Le mode automatique des modèles a été retiré.
+- `/plan <demande>` : inspecter et préparer un plan en lecture seule ;
+- `/diff` : voir les changements des fichiers suivis par Git ;
+- `/sessions` et `/resume <identifiant>` : retrouver et reprendre une session du projet ;
 - `/effort rapide`, `/effort équilibré` ou `/effort approfondi` : régler la profondeur de réflexion ;
 - `/mode read-only` : inspection uniquement ;
 - `/mode workspace` : modifications du projet, confirmations pour les commandes sensibles ;
-- `/mode autonomous` : moins de confirmations, mais les commandes destructives restent bloquées ;
+- `/mode autonomous` : modifications du projet avec confirmations pour les commandes sensibles ;
 - `/quit` : quitter ;
 - `/whoami`, `/status`, `/clear` et `/help` : compte, état, nettoyage et aide ;
 - `Ctrl+C` : arrêter la génération en cours, puis quitter si rien ne tourne.

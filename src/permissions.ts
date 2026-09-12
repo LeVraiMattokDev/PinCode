@@ -31,5 +31,6 @@ export function commandNeedsApproval(command: string, mode: PermissionMode) {
 }
 
 export function commandAllowedReadOnly(command: string) {
-  return [/^git\s+(?:status|diff|log|show|branch)(?:\s|$)/i, /^rg(?:\s|$)/i].some((pattern) => pattern.test(command.trim()));
+  if (/[;&|><`$\r\n]/.test(command) || /--(?:output|ext-diff|textconv|exec)|-c\s/i.test(command)) return false;
+  return [/^git\s+(?:status|diff|log|show)(?:\s|$)/i, /^rg(?:\s|$)/i].some((pattern) => pattern.test(command.trim()));
 }

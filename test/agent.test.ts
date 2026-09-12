@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { compactHistory, extractEnvelope } from "../src/agent.js";
 
+test("le contexte reste borné avec de gros résultats et conserve la demande initiale", () => {
+  const history = compactHistory([{ role: "user", content: "Construire le projet" }, ...Array.from({ length: 20 }, () => ({ role: "user" as const, content: "x".repeat(100_000) }))]);
+  assert.ok(history.reduce((size, message) => size + message.content.length, 0) < 90_000);
+  assert.match(history[0]!.content, /Construire le projet/);
+});
+
 test("le protocole récupère un appel d'outil précédé de raisonnement", () => {
   assert.deepEqual(
     extractEnvelope('<think>Je dois créer le fichier.</think>\nJe m’en occupe.\n{"type":"tool","tool":"write_file","arguments":{"path":"site/index.html","content":"<h1>PinCode</h1>"}}'),
