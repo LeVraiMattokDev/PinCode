@@ -193,9 +193,12 @@ export async function runAgent(
 
 export function compactHistory(messages: AgentMessage[]) {
   const limit = 80_000;
+  // L'API accepte 80 messages, y compris le rappel de la demande initiale.
+  const maxMessages = messages.length > 80 ? 79 : 80;
   let size = 0;
   const kept: AgentMessage[] = [];
   for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (kept.length >= maxMessages) break;
     const message = messages[index];
     if (!message) continue;
     const envelope = message.role === "assistant" ? extractEnvelope(message.content) : null;
