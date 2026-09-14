@@ -1,5 +1,6 @@
 import type { Config } from "./config.js";
 import { accessToken } from "./oauth.js";
+import { fetchGeneration } from "./retry.js";
 
 export type AgentMessage = { role: "user" | "assistant"; content: string };
 export type PinAiResponse = { text: string; remainingPercent: number | null };
@@ -29,14 +30,14 @@ export class PinAiClient {
     private readonly tokenProvider: (config: Config) => Promise<string> = accessToken,
   ) {}
 
-  async respond(input: AgentMessage[], instructions: string, signal?: AbortSignal, assistantId: string | null = null, effort: ResponseEffort = "medium", taskId?: string): Promise<PinAiResponse> {
+  async respond(input: AgentMessage[], instructions: string, signal?: AbortSignal, assistantId: string | null = null, effort: ResponseEffort = "medium", taskId?: string, onWait?: (message: string) => void): Promise<PinAiResponse> {
     const token = await this.tokenProvider(this.config);
-    const response = await fetch(new URL("/api/v1/responses", this.config.baseUrl), {
+    const response = await fetchGeneration(new URL("/api/v1/responses", this.config.baseUrl), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "PinCode/0.1" },
       body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 8192, effort, session_id: sessionId(input), pincode_task_id: taskId }),
       signal,
-    });
+    }, onWait);
     const body = await response.json().catch(() => null) as null | {
       output_text?: string;
       output?: Array<{ content?: Array<{ text?: string }> }>;
@@ -62,14 +63,15 @@ export class PinAiClient {
     effort: ResponseEffort = "medium",
     onDelta?: (text: string) => void,
     taskId?: string,
+    onWait?: (message: string) => void,
   ): Promise<PinAiResponse> {
     const token = await this.tokenProvider(this.config);
-    const response = await fetch(new URL("/api/v1/responses", this.config.baseUrl), {
+    const response = await fetchGeneration(new URL("/api/v1/responses", this.config.baseUrl), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "PinCode/0.3" },
       body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 8192, effort, session_id: sessionId(input), pincode_task_id: taskId, stream: true }),
       signal,
-    });
+    }, onWait);
     if (!response.ok) {
       const body = await response.json().catch(() => null) as null | { error?: { message?: string } };
       if (response.status === 401) throw new Error("Votre session PinAI n'est plus valide. Lancez `pincode login`.");

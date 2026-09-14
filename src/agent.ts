@@ -132,11 +132,12 @@ export async function runAgent(
             hooks.activity(tool ? `Préparation de l'action ${tool}` : `PinCode réfléchit · ${partial.length} caractères reçus`);
           },
           taskId,
+          hooks.activity,
         );
       } catch (error) {
         if (signal?.aborted || !(error instanceof Error) || !/réponse vide/i.test(error.message)) throw error;
         hooks.activity("Le modèle n'a rien renvoyé · nouvelle tentative");
-        response = await client.respond(history, instructions, signal, session.assistantId ?? null, session.effort ?? "medium", taskId);
+        response = await client.respond(history, instructions, signal, session.assistantId ?? null, session.effort ?? "medium", taskId, hooks.activity);
       }
       const envelope = extractEnvelope(response.text);
       // Ne conserve pas le bavardage ou un second appel spéculatif placé après

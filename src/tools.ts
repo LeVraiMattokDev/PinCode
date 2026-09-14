@@ -95,7 +95,11 @@ async function readProjectFile(args: Record<string, unknown>, context: ToolConte
   const target = resolveInWorkspace(context.workspace, input.path);
   assertReadable(target);
   context.activity(`Lecture de ${relative(context.workspace, target)}`);
-  const lines = (await readFile(target, "utf8")).slice(0, 200_000).split(/\r?\n/);
+  const text = await readFile(target, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") throw new Error(`Fichier introuvable : ${input.path}. Utilise list_files sur le dossier parent ou search pour retrouver le chemin réel avant de réessayer. Ne suppose pas que ce fichier existe.`);
+    throw error;
+  });
+  const lines = text.slice(0, 200_000).split(/\r?\n/);
   return lines.slice(input.start - 1, input.end).map((line, index) => `${input.start + index}: ${line}`).join("\n");
 }
 
