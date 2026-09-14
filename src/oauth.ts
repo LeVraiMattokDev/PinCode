@@ -1,6 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import open from "open";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { configDirectory } from "./config.js";
+import { withFileLock } from "./file-lock.js";
 import type { Config } from "./config.js";
 import { clearTokens, readTokens, writeTokens, type StoredTokens } from "./token-store.js";
 
@@ -56,12 +60,13 @@ export async function login(config: Config): Promise<StoredTokens> {
   });
   const response = await fetch(new URL("/api/oauth/token", config.baseUrl), {
     method: "POST",
+    signal: AbortSignal.timeout(30_000),
     body: new URLSearchParams({ grant_type: "authorization_code", client_id: config.clientId, code: result.code, redirect_uri: result.redirectUri, code_verifier: pkce.verifier }),
   });
   const body = await response.json() as Record<string, unknown>;
   if (!response.ok) throw new Error(String(body.error_description || "Connexion PinAI impossible."));
   const tokens = tokenResponse(body);
-  await writeTokens(config, tokens);
+  await tokenLock(config, () => writeTokens(config, tokens));
   return tokens;
 }
 
@@ -70,20 +75,53 @@ function tokenResponse(body: Record<string, unknown>): StoredTokens {
   return { accessToken: body.access_token, refreshToken: body.refresh_token, expiresAt: Date.now() + body.expires_in * 1000, scope: typeof body.scope === "string" ? body.scope : "" };
 }
 
-export async function accessToken(config: Config) {
+const refreshes = new Map<string, Promise<string>>();
+function credentialKey(config: Config) { return createHash("sha256").update(new URL(config.baseUrl).host).digest("hex"); }
+async function tokenLock<T>(config: Config, action: () => Promise<T>): Promise<T> {
+  await mkdir(configDirectory, { recursive: true, mode: 0o700 });
+  return withFileLock(join(configDirectory, `oauth-${credentialKey(config)}.lock`), action, 25_000);
+}
+export async function accessToken(config: Config): Promise<string> {
   const current = await readTokens(config);
   if (!current) throw new Error("Vous n'êtes pas connecté. Lancez `pincode login`.");
   if (current.expiresAt > Date.now() + 60_000) return current.accessToken;
-  const response = await fetch(new URL("/api/oauth/token", config.baseUrl), { method: "POST", body: new URLSearchParams({ grant_type: "refresh_token", client_id: config.clientId, refresh_token: current.refreshToken }) });
-  const body = await response.json() as Record<string, unknown>;
-  if (!response.ok) { await clearTokens(config); throw new Error("Votre session PinAI a expiré. Relancez `pincode login`."); }
-  const next = tokenResponse(body);
-  await writeTokens(config, next);
-  return next.accessToken;
+  const key = credentialKey(config);
+  const pending = refreshes.get(key);
+  if (pending) return pending;
+  const refresh = (async () => {
+    return tokenLock(config, async () => {
+      // A second terminal may already have rotated the refresh credential.
+      const latest = await readTokens(config);
+      if (!latest) throw new Error("Vous n'êtes pas connecté. Lancez `pincode login`.");
+      if (latest.expiresAt > Date.now() + 60_000) return latest.accessToken;
+      const response = await fetch(new URL("/api/oauth/token", config.baseUrl), { method: "POST", signal: AbortSignal.timeout(20_000), body: new URLSearchParams({ grant_type: "refresh_token", client_id: config.clientId, refresh_token: latest.refreshToken }) });
+      const body = await response.json().catch(() => ({})) as Record<string, unknown>;
+      if (!response.ok) {
+        if (isRevokedRefresh(response.status, body.error)) {
+          await clearTokens(config);
+          throw new Error("Votre session PinAI a expiré. Relancez `pincode login`.");
+        }
+        throw new Error("Connexion à PinAI momentanément impossible. Vos identifiants sont conservés ; réessayez dans un instant.");
+      }
+      const next = tokenResponse(body);
+      await writeTokens(config, next);
+      return next.accessToken;
+    });
+  })();
+  refreshes.set(key, refresh);
+  try { return await refresh; } finally { refreshes.delete(key); }
+}
+
+export function isRevokedRefresh(status: number, error: unknown) {
+  return (status === 400 || status === 401) && error === "invalid_grant";
 }
 
 export async function logout(config: Config) {
+  // Serialize with token rotation, so an in-flight refresh cannot sign back in
+  // after logout or overwrite a newly authorized account.
+  await tokenLock(config, async () => {
   const tokens = await readTokens(config);
-  if (tokens) await fetch(new URL("/api/oauth/revoke", config.baseUrl), { method: "POST", body: new URLSearchParams({ token: tokens.refreshToken, client_id: config.clientId }) }).catch(() => undefined);
+  if (tokens) await fetch(new URL("/api/oauth/revoke", config.baseUrl), { method: "POST", signal: AbortSignal.timeout(10_000), body: new URLSearchParams({ token: tokens.refreshToken, client_id: config.clientId }) }).catch(() => undefined);
   await clearTokens(config);
+  });
 }

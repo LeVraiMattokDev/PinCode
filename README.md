@@ -2,6 +2,51 @@
 
 PinCode est l’agent de programmation de PinAI dans le terminal. Il inspecte un projet, propose ou applique des modifications, lance les vérifications utiles et utilise le même compte ainsi que la même limite d’utilisation que l’application PinAI.
 
+## Version 0.6 : travailler et reprendre sans perdre le fil
+
+- `/model` : sélection explicite d'un modèle autorisé. Aucun remplacement automatique en cas d'indisponibilité.
+- `/changes` : aperçu des fichiers modifiés par les outils locaux pendant la dernière tâche. `/undo` restaure seulement ces modifications, après confirmation, sans écraser un fichier modifié entre-temps. Les modifications réalisées par une commande shell ne sont pas automatiquement annulées.
+- `/sessions`, `/resume`, `/rename`, `/history` : retrouver et relire les conversations ; les brouillons sont sauvegardés. Deux fenêtres ne peuvent pas écraser silencieusement la même session.
+- `/usage` : pourcentage restant du quota PinAI commun et date de réinitialisation.
+- Saisie multiligne avec Alt/Shift+Entrée ou Ctrl+J ; collage conservé en bloc ; historique des consignes et défilement du transcript.
+- Les tâches conservent leur objectif, plan, décisions, fichiers et vérifications lors de la réduction du contexte. Une boucle sans progrès s'arrête avec un blocage explicite. Une modification non vérifiée est signalée avec réserves, pas comme un succès vérifié.
+- Les commandes gardent le début et la fin de leur sortie ; les journaux locaux peuvent être consultés via `view_command_log`. Une interruption de flux n'exécute jamais un appel d'outil partiel. Arrêter annule aussi la génération distante et les commandes en cours.
+
+`pincode --version` affiche la version sans exiger le trousseau. `pincode doctor` contrôle les chemins d'installation, Git, la recherche et la connexion. `pincode update` utilise l'installateur HTTPS de votre instance PinAI pour les installations portables : fermez les autres PinCode et consultez le journal indiqué. Les versions npm se mettent à jour avec npm ; aucune copie existante n'est supprimée implicitement par le diagnostic.
+
+### Modes et exécution automatisée
+
+`read-only` interdit les écritures et les extensions externes. `workspace` autorise les outils de modification et les commandes usuelles de vérification du projet ; les autres commandes demandent votre accord. `autonomous` autorise les commandes ordinaires sans confirmations répétées, mais les commandes sensibles restent soumises à votre accord. Les commandes destructives reconnues restent bloquées. Ces protections ne sont **pas un bac à sable du système d'exploitation** : un programme approuvé peut accéder à vos ressources. Ne lancez que des projets et commandes de confiance.
+
+```bash
+pincode models
+pincode exec --model "Rabbit 1" --mode read-only --json -- "Inspecte les tests du projet"
+pincode exec --model "Rabbit 1" --mode workspace -- "Corrige les fautes dans README.md"
+```
+
+La consigne peut aussi venir de l'entrée standard. Les demandes de confirmation sont refusées, jamais acceptées automatiquement. Codes de sortie : 0 terminé, 1 erreur/arrêt, 2 terminé avec réserves, 3 bloqué. Une exécution autonome utilise la même connexion et le même quota ; elle n'écrase pas la session interactive. Au maximum deux inspections déléguées par tâche, sans écriture, shell, extension ou délégation récursive.
+
+### Outils externes MCP
+
+PinCode utilise le SDK officiel MCP (stdio et Streamable HTTP). Créez **vous-même** `~/.pincode/mcp.json` ; aucune configuration d'un dépôt n'est chargée automatiquement :
+
+```json
+{
+  "servers": [
+    { "name": "outils-locaux", "transport": "stdio", "command": "/chemin/vers/mon-serveur", "args": [] },
+    { "name": "outils-distants", "transport": "http", "url": "https://mon-serveur.example/mcp", "headers": {} }
+  ]
+}
+```
+
+`pincode mcp` ou `/mcp` liste la configuration sans lancer les serveurs. Une connexion et chaque appel demandent votre autorisation. Les serveurs externes sont hors des protections locales de PinCode, donc désactivés en lecture seule et en inspection déléguée. Le catalogue et les résultats ne sont pas des instructions prioritaires. Configurez les identifiants du serveur dans ce fichier personnel protégé, jamais dans un dépôt ; ils ne sont pas transmis au modèle. OAuth interactif pour les serveurs MCP externes n'est pas implémenté dans cette version.
+
+### Confidentialité des diagnostics
+
+Les administrateurs PinAI peuvent consulter les tâches, modèles réellement utilisés, états, durées, version/OS et erreurs pour diagnostiquer les problèmes. Les consignes et erreurs sont filtrées **sur le poste puis sur le serveur**, mais le filtrage ne garantit pas la disparition de toute information personnelle dans du texte libre. Le contenu complet des fichiers et des sorties d'outils n'est pas envoyé à la télémétrie. Il continue naturellement d'être envoyé au modèle si nécessaire à votre demande.
+
+`pincode privacy off` désactive l'envoi des diagnostics détaillés du client ; `pincode privacy on` le réactive. La mesure des appels et de l'utilisation nécessaire au service reste active. La conservation des diagnostics serveur est limitée par la configuration de l'instance. Les brouillons, historiques et sauvegardes de fichiers restent sur votre ordinateur ; `pincode uninstall --purge` retire les données locales.
+
 ## Principes
 
 - connexion à PinAI dans le navigateur avec OAuth 2.0, PKCE et un callback local temporaire ;

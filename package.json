@@ -1,6 +1,6 @@
 {
   "name": "@pinai/pincode",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Agent de programmation PinAI dans le terminal",
   "type": "module",
   "bin": {
@@ -18,11 +18,13 @@
     "dev": "tsx src/cli.tsx",
     "build": "tsup",
     "package:portable": "npm run build && node scripts/package-portable.mjs",
+    "check:portable": "node scripts/check-portable.mjs",
     "test": "node --import tsx --test --test-reporter=spec test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src test"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
     "ink": "^6.3.1",
     "ink-text-input": "^6.0.0",
     "keytar": "^7.9.0",
@@ -35,9 +37,9 @@
     "@types/node": "^24.10.0",
     "@types/react": "^19.2.2",
     "eslint": "^9.39.1",
-    "typescript-eslint": "^8.46.4",
-    "tsx": "^4.20.6",
     "tsup": "^8.5.1",
-    "typescript": "^5.9.3"
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.46.4"
   }
 }

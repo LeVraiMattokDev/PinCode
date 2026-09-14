@@ -1,242 +1,345 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { Box, Text, useApp, useInput } from "ink";
-import TextInput from "ink-text-input";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Box, Text, useApp, useInput, useStdout } from "ink";
 import type { PinAiClient, PinAiModel } from "./client.js";
 import { runAgent } from "./agent.js";
 import { commandCompletions, commandHelp, completionDescription, effortLabels, effortSelection, modelSelection, modelsText } from "./commands.js";
 import type { PermissionMode } from "./permissions.js";
-import { listSessions, loadSession, resetSession, resumeSession, saveSession, type Session } from "./session.js";
+import { forkSession, listSessions, loadSession, resetSession, resumeSession, saveSession, sessionTitle, SessionConflictError, type Session } from "./session.js";
 import { runProcess } from "./process.js";
+import { gitSecretExclusions } from "./workspace.js";
+import { previewChanges, undoChanges } from "./changes.js";
+import { editInput, editorState, rememberPrompt, type EditorState } from "./ui-editor.js";
+import { cleanTerminalText, messagesToLines, pageRows, promptHistory, transcriptRows, wrapSpans, type RenderRow, type TranscriptLine } from "./ui-transcript.js";
 
-type Props = { client: PinAiClient; workspace: string; initialMode: PermissionMode };
-type Line = { kind: "user" | "assistant" | "status" | "error"; text: string };
+const defaultStorage = { forkSession, listSessions, loadSession, resetSession, resumeSession, saveSession };
+type Props = { client: PinAiClient; workspace: string; initialMode: PermissionMode; onMcp?: () => Promise<string>; storage?: typeof defaultStorage; diagnosticsEnabled?: boolean };
+type Confirmation = { question: string; resolve: (answer: boolean) => void };
 
-export function App({ client, workspace, initialMode }: Props) {
+export function App({ client, workspace, initialMode, onMcp, storage = defaultStorage, diagnosticsEnabled = true }: Props) {
+  const { forkSession, listSessions, loadSession, resetSession, resumeSession, saveSession } = storage;
   const { exit } = useApp();
+  const { stdout } = useStdout();
+  const [size, setSize] = useState({ columns: stdout.columns || 90, rows: stdout.rows || 32 });
   const [session, setSession] = useState<Session | null>(null);
-  const [lines, setLines] = useState<Line[]>([]);
-  const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
+  const sessionRef = useRef<Session | null>(null);
+  const [lines, setLines] = useState<TranscriptLine[]>([]);
+  const [editor, setEditor] = useState(() => editorState());
+  const editorRef = useRef(editor);
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [busy, setBusyState] = useState(false);
+  const busyRef = useRef(false);
   const [mode, setMode] = useState(initialMode);
-  const [confirmation, setConfirmation] = useState<{ question: string; resolve: (answer: boolean) => void } | null>(null);
-  const [controller, setController] = useState<AbortController | null>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const confirmationRef = useRef<Confirmation | null>(null);
+  const controller = useRef<AbortController | null>(null);
   const [modelsCache, setModelsCache] = useState<PinAiModel[]>([]);
   const [completionIndex, setCompletionIndex] = useState(0);
   const [activity, setActivity] = useState("");
   const [activityTick, setActivityTick] = useState(0);
-  const completions = commandCompletions(input, modelsCache);
-  const completionStart = Math.max(0, completionIndex - 5);
-  const visibleCompletions = completions.slice(completionStart, completionStart + 6);
+  const [remainingPercent, setRemainingPercent] = useState<number | null>(null);
+  const [scrollOffset, setScrollOffset] = useState(0);
+  const pendingPrompt = useRef("");
+  const recoveredSessions = useRef(new WeakMap<Session, Promise<Session>>());
+  const completions = commandCompletions(editor.value, modelsCache);
+  const completionStart = Math.max(0, completionIndex - 3);
+  const visibleCompletions = completions.slice(completionStart, completionStart + 4);
+  const columns = Math.max(12, size.columns - 4);
+  const inputRows = useMemo(() => editorRows(editor, columns - 4), [editor, columns]);
+  const conversation = useMemo(() => transcriptRows(lines, columns), [lines, columns]);
+  const pageHeight = Math.max(3, size.rows - Math.min(inputRows.rows.length, 5) - 11 - (!busy && visibleCompletions.length ? visibleCompletions.length + 3 : 0));
+  const page = pageRows(conversation, scrollOffset, pageHeight);
 
-  useEffect(() => { void loadSession(workspace).then(setSession); }, [workspace]);
-  useEffect(() => { setCompletionIndex(0); }, [input]);
+  const append = useCallback((kind: TranscriptLine["kind"], text: string) => setLines((current) => [...current, { kind, text }]), []);
+  const setBusy = (value: boolean) => { busyRef.current = value; setBusyState(value); };
+  const clearDraftTimer = () => { if (draftTimer.current) clearTimeout(draftTimer.current); draftTimer.current = null; };
+
+  function installSession(next: Session, notice?: string) {
+    clearDraftTimer(); sessionRef.current = next; setSession(next);
+    const editor = editorState(typeof next.draft === "string" ? next.draft : "");
+    editorRef.current = editor; setEditor(editor);
+    setLines([...messagesToLines(next.messages), ...taskStatusLines(next), ...(notice ? [{ kind: "status" as const, text: notice }] : []), { kind: "status", text: diagnosticsEnabled ? "Diagnostics activés : consignes et erreurs filtrées transmises à PinAI. Réglage : pincode privacy." : "Diagnostics détaillés désactivés. Réglage : pincode privacy." }]);
+    setScrollOffset(0);
+  }
+
+  async function persist(current: Session): Promise<Session> {
+    const replacement = recoveredSessions.current.get(current);
+    if (replacement) return replacement;
+    try { await saveSession(current); return current; }
+    catch (error) {
+      if (!(error instanceof SessionConflictError)) throw error;
+      let recovery = recoveredSessions.current.get(current);
+      if (!recovery) {
+        recovery = forkSession(current).then(async (fork) => {
+          // Keystrokes/settings may have arrived while the first archive write was pending.
+          const recovered = { ...structuredClone(current), id: fork.id, revision: fork.revision, createdAt: fork.createdAt, updatedAt: fork.updatedAt, title: fork.title };
+          if (sessionRef.current === current) { recovered.draft = editorRef.current.value; sessionRef.current = recovered; setSession(recovered); }
+          await saveSession(recovered);
+          append("status", `Une autre fenêtre a modifié la session. Votre travail et votre brouillon sont conservés dans la copie ${recovered.id.slice(0, 8)}. L'autre version reste disponible avec /sessions.`);
+          return recovered;
+        }).catch((failure) => { recoveredSessions.current.delete(current); throw failure; });
+        recoveredSessions.current.set(current, recovery);
+      }
+      return recovery;
+    }
+  }
+
+  function changeEditor(next: EditorState, autosave = true) {
+    const changed = editorRef.current.value !== next.value;
+    editorRef.current = next; setEditor(next);
+    if (!changed) return;
+    setCompletionIndex(0);
+    const current = sessionRef.current;
+    if (current) current.draft = next.value;
+    clearDraftTimer();
+    if (autosave && current && !busyRef.current) draftTimer.current = setTimeout(() => {
+      draftTimer.current = null;
+      void persist(current).catch((error) => append("error", errorText(error)));
+    }, 500);
+  }
+
+  useEffect(() => {
+    let mounted = true;
+    void loadSession(workspace).then((next) => {
+      if (mounted) installSession(next, next.messages.length ? `Session reprise · ${sessionTitle(next)} · ${next.id.slice(0, 8)}` : undefined);
+    }).catch((error) => { if (mounted) append("error", `${errorText(error)} Utilisez /new pour commencer une nouvelle session.`); });
+    return () => { mounted = false; clearDraftTimer(); };
+  }, [workspace]);
+  useEffect(() => {
+    const resize = () => setSize({ columns: stdout.columns || 90, rows: stdout.rows || 32 });
+    stdout.on("resize", resize);
+    if (stdout.isTTY) stdout.write("\u001b[?2004h");
+    return () => { stdout.off("resize", resize); if (stdout.isTTY) stdout.write("\u001b[?2004l"); };
+  }, [stdout]);
   useEffect(() => {
     if (!busy) return;
-    const startedAt = Date.now();
-    setActivityTick(0);
-    const timer = setInterval(() => setActivityTick(Date.now() - startedAt), 120);
+    const startedAt = Date.now(); setActivityTick(0);
+    const timer = setInterval(() => setActivityTick(Date.now() - startedAt), 150);
     return () => clearInterval(timer);
   }, [busy]);
   useEffect(() => {
-    let active = true;
-    void client.models()
-      .then((models) => {
-        if (!active) return;
-        setModelsCache(models);
-      })
-      .catch((error) => {
-        if (!active) return;
-        const message = error instanceof Error ? error.message : "Impossible de charger les modèles.";
-        setLines((current) => current.some((line) => line.kind === "error" && line.text === message)
-          ? current
-          : [...current, { kind: "error", text: message }]);
-      });
-    return () => { active = false; };
-  }, [client]);
+    let mounted = true;
+    void client.models().then((models) => { if (mounted) setModelsCache(models); })
+      .catch((error) => { if (mounted) append("error", errorText(error)); });
+    return () => { mounted = false; };
+  }, [client, append]);
 
-  useInput((key, info) => {
-    if ((info.downArrow || info.upArrow) && !busy && !confirmation && visibleCompletions.length > 0) {
-      setCompletionIndex((current) => (current + (info.downArrow ? 1 : -1) + completions.length) % completions.length);
+  const confirm = useCallback((question: string) => new Promise<boolean>((resolve) => {
+    append("status", `Confirmation requise\n${question}`);
+    const next = { question, resolve }; confirmationRef.current = next; setConfirmation(next);
+  }), [append]);
+  function answerConfirmation(answer: boolean) {
+    confirmationRef.current?.resolve(answer); confirmationRef.current = null; setConfirmation(null);
+  }
+
+  async function quit() {
+    if (busyRef.current) return;
+    setBusy(true); clearDraftTimer();
+    try { if (sessionRef.current) await persist(sessionRef.current); exit(); }
+    catch (error) { append("error", `Brouillon non sauvegardé : ${errorText(error)}`); setBusy(false); }
+  }
+
+  useInput((input, key) => {
+    if (key.eventType === "release") return;
+    if (["[200~", "[201~", "\u001b[200~", "\u001b[201~"].includes(input) || editorRef.current.pasting) {
+      const next = editInput(editorRef.current, input, key, []).state;
+      // Pasted content must never answer an approval or stop a running task.
+      changeEditor(busyRef.current || confirmationRef.current ? { ...editorRef.current, pasting: next.pasting } : next);
       return;
     }
-    if (info.tab && !busy && !confirmation && visibleCompletions.length > 0) {
-      setInput(completions[completionIndex] ?? completions[0] ?? input);
+    if (key.ctrl && input === "c") {
+      if (busyRef.current) { answerConfirmation(false); controller.current?.abort(); setActivity("Arrêt demandé…"); }
+      else void quit();
       return;
     }
-    if (info.ctrl && key === "c") {
-      if (busy) {
-        confirmation?.resolve(false);
-        setConfirmation(null);
-        controller?.abort();
-        setActivity("");
-        setLines((current) => [...current.filter((line) => line.kind !== "status"), { kind: "status", text: "Génération arrêtée." }]);
-      }
-      else exit();
+    if (key.pageUp || key.pageDown) {
+      setScrollOffset((offset) => Math.max(0, Math.min(Math.max(0, conversation.length - pageHeight), offset + (key.pageUp ? pageHeight - 1 : -pageHeight + 1))));
+      return;
     }
-    if (confirmation && ["y", "o"].includes(key.toLowerCase())) { confirmation.resolve(true); setConfirmation(null); }
-    if (confirmation && ["n"].includes(key.toLowerCase())) { confirmation.resolve(false); setConfirmation(null); }
-    if (confirmation && info.return) { confirmation.resolve(false); setConfirmation(null); }
+    if (key.ctrl && key.home) { setScrollOffset(Math.max(0, conversation.length - pageHeight)); return; }
+    if (key.ctrl && key.end) { setScrollOffset(0); return; }
+    if (confirmationRef.current) {
+      if (["y", "o"].includes(input.toLowerCase())) answerConfirmation(true);
+      else if (input.toLowerCase() === "n" || key.return || key.escape) answerConfirmation(false);
+      return;
+    }
+    if (busyRef.current) return;
+    if ((key.upArrow || key.downArrow) && visibleCompletions.length > 0) {
+      setCompletionIndex((current) => (current + (key.downArrow ? 1 : -1) + completions.length) % completions.length); return;
+    }
+    if (key.tab && visibleCompletions.length > 0) { changeEditor(editorState(completions[completionIndex] ?? completions[0] ?? editorRef.current.value)); return; }
+    const result = editInput(editorRef.current, input, key, sessionRef.current?.promptHistory ?? promptHistory(sessionRef.current?.messages ?? []));
+    changeEditor(result.state);
+    if (result.submit !== undefined) void submit(result.submit);
   });
-
-  const confirm = useCallback((question: string) => new Promise<boolean>((resolve) => setConfirmation({ question, resolve })), []);
 
   async function submit(value: string) {
     const prompt = value.trim();
-    if (!prompt || busy || !session) return;
-    setInput("");
-    if (prompt === "/quit" || prompt === "/exit") return exit();
-    if (prompt === "/new") {
-      await saveSession(session);
-      const next = { ...await resetSession(workspace), assistantId: session.assistantId, assistantName: session.assistantName, effort: session.effort };
-      await saveSession(next); setSession(next); setLines([]); return;
+    if (!prompt || busyRef.current) return;
+    if (prompt === "/quit" || prompt === "/exit") { await quit(); return; }
+    let current = sessionRef.current;
+    if (!current && prompt !== "/new") { append("status", "La session n'est pas disponible. Utilisez /new pour commencer."); return; }
+    const planning = prompt.startsWith("/plan ");
+    const agentPrompt = !prompt.startsWith("/") || planning;
+    if (agentPrompt && !current?.assistantId) {
+      pendingPrompt.current = value;
+      append("status", "Choisissez votre modèle avec /model <nom ou numéro>. Votre demande est conservée dans la saisie."); return;
     }
-    if (prompt === "/sessions" || prompt.startsWith("/resume ") || prompt === "/diff") {
-      setBusy(true);
-      try {
-        if (prompt === "/diff") {
-          const result = await runProcess("git", ["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", ".", ":(exclude).env*", ":(exclude)*.pem", ":(exclude)*.key"], { cwd: workspace, timeoutMs: 15_000 });
-          setLines((current) => [...current, { kind: "assistant", text: result.code === 0 ? result.stdout || "Aucune modification suivie par Git." : result.stderr }]);
-        } else if (prompt === "/sessions") {
-          await saveSession(session);
-          const sessions = await listSessions(workspace);
-          setLines((current) => [...current, { kind: "assistant", text: sessions.slice(0, 30).map((entry) => `${entry.id.slice(0, 8)} · ${entry.updatedAt.slice(0, 16)} · ${entry.messages.find((message) => message.role === "user")?.content.replace(/\s+/g, " ").slice(0, 80) || "Nouvelle session"}`).join("\n") + "\n/resume <identifiant> pour reprendre." }]);
-        } else {
-          await saveSession(session);
-          const next = await resumeSession(workspace, prompt.slice(8).trim());
-          setSession(next);
-          setLines([{ kind: "status", text: `Session reprise · ${next.messages.length} messages · ${next.assistantName ?? "choisissez un modèle avec /model"}` }]);
+    clearDraftTimer(); setBusy(true); setScrollOffset(0);
+    if (current) current.promptHistory = rememberPrompt(current.promptHistory ?? promptHistory(current.messages), value);
+    changeEditor(editorState(), false);
+    try {
+      if (prompt === "/new") {
+        if (current) await persist(current);
+        const next = await resetSession(workspace);
+        if (current) { next.assistantId = current.assistantId; next.assistantName = current.assistantName; next.effort = current.effort; }
+        await saveSession(next); installSession(next, "Nouvelle session."); return;
+      }
+      if (!current) return;
+      if (prompt === "/clear") { clearTerminal(); setLines([]); return; }
+      if (prompt === "/history") { setLines([...messagesToLines(current.messages), ...taskStatusLines(current)]); return; }
+      if (prompt === "/help" || prompt === "/commands") { append("assistant", commandHelp); return; }
+      if (prompt === "/status") {
+        append("status", `Projet : ${workspace}\nSession : ${sessionTitle(current)} · ${current.id.slice(0, 8)}\nModèle : ${current.assistantName ?? "À sélectionner avec /model"}\nEffort : ${effortLabels[current.effort ?? "medium"]}\nMode : ${mode}${current.activeTask ? `\nTâche en cours : ${current.activeTask.objective}` : ""}`); return;
+      }
+      if (prompt === "/sessions" || prompt.startsWith("/sessions ")) {
+        current = await persist(current);
+        const sessions = await listSessions(workspace, prompt.slice(9));
+        append("assistant", (sessions.length ? sessions.map((entry) => `${entry.id.slice(0, 8)} · ${entry.updatedAt.slice(0, 16)} · ${sessionTitle(entry)}${entry.id === current!.id ? " ✓" : ""}`).join("\n") : "Aucune session correspondante.") + "\n/resume <identifiant> pour reprendre."); return;
+      }
+      if (prompt.startsWith("/resume ")) {
+        await persist(current);
+        const next = await resumeSession(workspace, prompt.slice(8).trim());
+        installSession(next, `Session reprise · ${sessionTitle(next)} · ${next.assistantName ?? "choisissez un modèle avec /model"}`); return;
+      }
+      if (prompt === "/rename" || prompt.startsWith("/rename ")) {
+        const title = cleanTerminalText(prompt.slice(7)).replace(/\s+/g, " ").trim();
+        if (!title || title.length > 100) throw new Error("Utilisez /rename <nom de 1 à 100 caractères>.");
+        current.title = title; await persist(current); append("status", `Session renommée : ${title}`); return;
+      }
+      if (prompt === "/diff") {
+        setActivity("Lecture des changements Git");
+        const result = await runProcess("git", ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", ".", ...gitSecretExclusions], { cwd: workspace, timeoutMs: 15_000 });
+        append(result.code === 0 ? "assistant" : "error", result.code === 0 ? result.stdout ? `\`\`\`diff\n${result.stdout}\n\`\`\`` : "Aucune modification suivie par Git." : result.stderr); return;
+      }
+      if (/^\/(?:changes|undo)(?:\s|$)/.test(prompt)) {
+        const undo = prompt.startsWith("/undo");
+        if (undo && mode === "read-only") throw new Error("Le mode read-only interdit de restaurer les fichiers. Choisissez /mode workspace pour annuler des changements.");
+        const taskId = prompt.split(/\s+/)[1] ?? current.lastTaskId;
+        if (!taskId) throw new Error("Aucun changement de tâche disponible dans cette session.");
+        const changes = await previewChanges(workspace, taskId);
+        append("assistant", changes.length ? changes.map((change) => `${change.path} · ${change.kind === "created" ? "créé" : "modifié"} · ${change.status === "conflict" ? "modifié depuis la tâche" : change.status === "undone" ? "déjà restauré" : "restauration possible"}\n\`\`\`diff\n${change.diff}\n\`\`\``).join("\n") : "Aucun fichier enregistré pour cette tâche.");
+        if (undo && changes.some((change) => change.status === "ready")) {
+          const result = await undoChanges(workspace, taskId, confirm);
+          append("status", `${result.restored.length} fichier(s) restauré(s).${result.restored.length ? `\n${result.restored.join("\n")}` : ""}${result.conflicts.length ? `\nChangements plus récents conservés : ${result.conflicts.join(", ")}` : ""}${result.skipped.length ? `\nIgnorés : ${result.skipped.join(", ")}` : ""}`);
         }
-      } catch (error) { setLines((current) => [...current, { kind: "error", text: error instanceof Error ? error.message : "Action impossible." }]); }
-      finally { setBusy(false); }
-      return;
-    }
-    if (prompt === "/help" || prompt === "/commands") { setLines((current) => [...current, { kind: "assistant", text: commandHelp }]); return; }
-    if (prompt === "/clear") { clearTerminal(); setLines([]); return; }
-    if (prompt === "/status") {
-      setLines((current) => [...current, { kind: "status", text: `Projet : ${workspace}\nModèle : ${session.assistantName ?? "À sélectionner avec /model"}\nEffort : ${effortLabels[session.effort ?? "medium"]}\nMode : ${mode}` }]);
-      return;
-    }
-    if (prompt === "/whoami") {
-      setActivity("Lecture du compte PinAI"); setBusy(true);
-      try {
-        const profile = await client.profile();
-        setLines((current) => [...current, { kind: "status", text: `Connecté : ${profile.name || profile.email} <${profile.email}>` }]);
-      } catch (error) {
-        setLines((current) => [...current, { kind: "error", text: error instanceof Error ? error.message : "Compte PinAI inaccessible." }]);
-      } finally { setBusy(false); setActivity(""); }
-      return;
-    }
-    if (prompt === "/model" || prompt.startsWith("/model ")) {
-      setActivity("Chargement des modèles disponibles"); setBusy(true);
-      try {
-        const models = await client.models();
-        setModelsCache(models);
-        if (!models.length) throw new Error("Aucun modèle n'est actuellement disponible avec votre forfait.");
-        const query = prompt.slice("/model".length).trim();
-        if (!query) {
-          setLines((current) => [...current, { kind: "assistant", text: modelsText(models, session.assistantId ?? null) }]);
-        } else {
-          const selected = modelSelection(models, query);
-          if (selected === undefined) throw new Error("Modèle introuvable ou indisponible avec votre forfait. Lancez /model pour voir la liste.");
-          const next = { ...session, assistantId: selected.id, assistantName: selected.name };
-          await saveSession(next);
-          setSession(next);
-          setLines((current) => [...current, { kind: "status", text: `Modèle : ${selected.name}` }]);
-        }
-      } catch (error) {
-        setLines((current) => [...current, { kind: "error", text: error instanceof Error ? error.message : "Impossible de charger les modèles." }]);
-      } finally { setBusy(false); setActivity(""); }
-      return;
-    }
-    if (prompt === "/effort" || prompt.startsWith("/effort ")) {
-      const query = prompt.slice("/effort".length).trim();
-      if (!query) {
-        setLines((current) => [...current, { kind: "assistant", text: `Effort actuel : ${effortLabels[session.effort ?? "medium"]}\nChoix : rapide, équilibré, approfondi ou auto.` }]);
         return;
       }
-      const effort = effortSelection(query);
-      if (!effort) { setLines((current) => [...current, { kind: "error", text: "Effort inconnu. Choix : rapide, équilibré, approfondi ou auto." }]); return; }
-      const next = { ...session, effort };
-      await saveSession(next);
-      setSession(next);
-      setLines((current) => [...current, { kind: "status", text: `Effort : ${effortLabels[effort]}` }]);
-      return;
-    }
-    if (prompt.startsWith("/mode ")) {
-      const next = prompt.slice(6) as PermissionMode;
-      if (["read-only", "workspace", "autonomous"].includes(next)) { setMode(next); setLines((current) => [...current, { kind: "status", text: `Mode : ${next}` }]); }
-      else setLines((current) => [...current, { kind: "error", text: "Modes : read-only, workspace, autonomous" }]);
-      return;
-    }
-    const planning = prompt.startsWith("/plan ");
-    if (prompt.startsWith("/") && !planning) {
-      setLines((current) => [...current, { kind: "error", text: "Commande inconnue ou incomplète. Consultez /help." }]); return;
-    }
-    if (!session.assistantId) {
-      setInput(prompt);
-      setLines((current) => [...current, { kind: "status", text: "Choisissez votre modèle avec /model <nom ou numéro>. Votre demande est conservée dans la saisie." }]); return;
-    }
-    const abort = new AbortController();
-    setController(abort); setActivity("PinCode analyse la demande"); setBusy(true); setLines((current) => [...current, { kind: "user", text: prompt }]);
-    try {
-      const result = await runAgent(client, session, planning ? `Prépare un plan pour cette demande, sans modifier de fichier ni exécuter de commande de modification : ${prompt.slice(6)}` : prompt, workspace, planning ? "read-only" : mode, {
-        confirm,
-        activity: setActivity,
-        event: (text) => setLines((current) => [...current, { kind: "status", text }]),
+      if (prompt === "/usage") {
+        setActivity("Lecture de l'utilisation"); const usage = await client.usage(); setRemainingPercent(usage.remainingPercent);
+        append("status", `Utilisation restante : ${usage.remainingPercent === null ? "indisponible" : `${usage.remainingPercent}%`}${usage.resetAt ? `\nProchaine remise à zéro : ${usage.resetAt}` : ""}`); return;
+      }
+      if (prompt === "/mcp") {
+        setActivity("Lecture des outils MCP"); append("assistant", onMcp ? await onMcp() : "Aucun accès MCP configuré dans cette interface."); return;
+      }
+      if (prompt === "/whoami") {
+        setActivity("Lecture du compte PinAI"); const profile = await client.profile(); append("status", `Connecté : ${profile.name || profile.email} <${profile.email}>`); return;
+      }
+      if (prompt === "/model" || prompt.startsWith("/model ")) {
+        setActivity("Chargement des modèles disponibles"); const models = await client.models(); setModelsCache(models);
+        if (!models.length) throw new Error("Aucun modèle n'est actuellement disponible avec votre forfait.");
+        const query = prompt.slice(6).trim();
+        if (!query) append("assistant", modelsText(models, current.assistantId ?? null));
+        else {
+          const selected = modelSelection(models, query);
+          if (!selected) throw new Error("Modèle introuvable ou indisponible avec votre forfait. Lancez /model pour voir la liste.");
+          current.assistantId = selected.id; current.assistantName = selected.name;
+          await persist(current); append("status", `Modèle : ${selected.name}`);
+          if (pendingPrompt.current) { changeEditor(editorState(pendingPrompt.current), false); pendingPrompt.current = ""; }
+        }
+        return;
+      }
+      if (prompt === "/effort" || prompt.startsWith("/effort ")) {
+        const query = prompt.slice(7).trim();
+        if (!query) { append("assistant", `Effort actuel : ${effortLabels[current.effort ?? "medium"]}\nChoix : rapide, équilibré, approfondi ou auto.`); return; }
+        const effort = effortSelection(query);
+        if (!effort) throw new Error("Effort inconnu. Choix : rapide, équilibré, approfondi ou auto.");
+        current.effort = effort; await persist(current); append("status", `Effort : ${effortLabels[effort]}`); return;
+      }
+      if (prompt.startsWith("/mode ")) {
+        const next = prompt.slice(6) as PermissionMode;
+        if (!["read-only", "workspace", "autonomous"].includes(next)) throw new Error("Modes : read-only, workspace, autonomous");
+        setMode(next); append("status", `Mode : ${next}`); return;
+      }
+      if (!agentPrompt) throw new Error("Commande inconnue ou incomplète. Consultez /help.");
+      current = await persist(current);
+      const abort = new AbortController(); controller.current = abort;
+      setActivity("PinCode analyse la demande"); append("user", prompt);
+      const result = await runAgent(client, current, planning ? `Prépare un plan pour cette demande, sans modifier de fichier ni exécuter de commande de modification : ${prompt.slice(6)}` : prompt, workspace, planning ? "read-only" : mode, {
+        confirm, activity: setActivity,
+        event: (text) => append(/^Action|^Outil/.test(text) ? "action" : "status", text),
       }, abort.signal);
-      setLines((current) => [...current, { kind: "assistant", text: result.message }]);
+      append("assistant", result.message); setRemainingPercent(result.remainingPercent);
+      const labels: Record<string, string> = { completed: "Terminé", warning: "À vérifier", blocked: "Bloqué" };
+      if (result.status) append("status", `${labels[result.status] ?? result.status}${result.taskId ? ` · tâche ${result.taskId}` : ""}${result.verification?.length ? `\n${result.verification.join("\n")}` : ""}`);
     } catch (error) {
-      if (abort.signal.aborted) return;
-      setLines((current) => [...current.filter((line) => line.kind !== "status"), { kind: "error", text: error instanceof Error ? error.message : "Une erreur est survenue." }]);
-    } finally { setBusy(false); setController(null); setActivity(""); }
-  }
-
-  function submitOrComplete(value: string) {
-    if (["/model", "/effort"].includes(value.trim())) { void submit(value); return; }
-    const selected = completions[completionIndex] ?? completions[0];
-    if (selected && value.trim() !== selected.trim()) {
-      setInput(selected);
-      return;
+      if (controller.current?.signal.aborted) append("status", "Génération arrêtée. Les actions déjà effectuées restent consultables avec /changes.");
+      else if (error instanceof SessionConflictError && current) { await persist(current).catch((failure) => append("error", errorText(failure))); append("status", "La tâche a été interrompue pour conserver les versions de chaque fenêtre."); }
+      else append("error", errorText(error));
+    } finally {
+      answerConfirmation(false); setBusy(false); controller.current = null; setActivity("");
+      const next = sessionRef.current; if (next) setSession({ ...next });
+      // Commands also persist cleared input and recall history, including restored drafts.
+      if (next && !agentPrompt) void persist(next).catch((error) => append("error", errorText(error)));
     }
-    void submit(value);
   }
 
   return (
     <Box flexDirection="column" paddingX={1}>
       <Box borderStyle="round" borderColor="#dc6645" paddingX={1} justifyContent="space-between">
-        <Text bold color="#dc6645">PinCode</Text><Text dimColor>{session?.assistantName ?? "Choisir avec /model"} · {effortLabels[session?.effort ?? "medium"]} · {mode}</Text>
+        <Text bold color="#dc6645">PinCode </Text><Text wrap="truncate-end" dimColor>{cleanTerminalText(session?.assistantName ?? "Choisir avec /model")} · {effortLabels[session?.effort ?? "medium"]} · {mode}{remainingPercent === null ? "" : ` · ${remainingPercent}%`}</Text>
       </Box>
-      <Box flexDirection="column" marginY={1}>
-        {lines.slice(-30).map((line, index) => <Text key={`${index}-${line.kind}`} color={line.kind === "error" ? "red" : line.kind === "status" ? "yellow" : line.kind === "user" ? "cyan" : undefined}><Text bold>{line.kind === "user" ? "Vous › " : line.kind === "assistant" ? "PinCode › " : ""}</Text>{line.text}</Text>)}
+      <Box flexDirection="column" height={pageHeight} overflow="hidden">
+        {page.rows.map((row, index) => <Row key={page.start + index} row={row} />)}
       </Box>
-      {confirmation ? <Box borderStyle="round" borderColor="yellow" paddingX={1}><Text>{confirmation.question} </Text><Text bold>[o/N]</Text></Box> : (
+      <Text dimColor>{page.total ? `${page.start + 1}–${page.end}/${page.total} lignes · ` : ""}Page↑/Page↓ parcourir{page.offset ? " · Ctrl+Fin revenir au présent" : ""}</Text>
+      {confirmation ? <Box borderStyle="round" borderColor="yellow" paddingX={1}><Text>Autoriser l'action décrite ci-dessus ? <Text bold>[o/N]</Text></Text></Box> : (
         <>
-          <Box borderStyle="round" borderColor={busy ? "yellow" : "gray"} paddingX={1}>
-            <Text color="#dc6645">› </Text><TextInput value={input} onChange={setInput} onSubmit={submitOrComplete} focus={!busy} placeholder={busy ? "PinCode travaille… Ctrl+C pour arrêter" : "Demandez une modification…"} />
+          <Box borderStyle="round" borderColor={busy ? "yellow" : "gray"} paddingX={1} flexDirection="column">
+            {busy ? <Text dimColor>PinCode travaille… Ctrl+C pour arrêter</Text> : inputRows.rows.slice(inputRows.start, inputRows.start + 5).map((row, index) => <Box key={index}><Text color="#dc6645">{index === 0 ? "› " : "  "}</Text><Row row={row} /></Box>)}
           </Box>
-          {busy ? <Text color="yellow">{["·", "•", "●", "•"][Math.floor(activityTick / 120) % 4]} {activity || "PinCode travaille"} · {formatDuration(activityTick)}</Text> : null}
-          {!busy && visibleCompletions.length > 0 ? (
-            <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
-              {visibleCompletions.map((completion, index) => (
-                <Text key={completion} color={index + completionStart === completionIndex ? "cyan" : undefined}>
-                  {index + completionStart === completionIndex ? "› " : "  "}<Text bold={index + completionStart === completionIndex}>{completion.trim()}</Text><Text dimColor>  {completionDescription(completion)}</Text>
-                </Text>
-              ))}
-              <Text dimColor>↑↓ choisir · Tab compléter · Entrée exécuter</Text>
-            </Box>
-          ) : null}
+          {busy ? <Text color="yellow" wrap="truncate-end">{["·", "•", "●", "•"][Math.floor(activityTick / 150) % 4]} {cleanTerminalText(activity || "PinCode travaille")} · {formatDuration(activityTick)}</Text> : null}
+          {!busy && visibleCompletions.length > 0 ? <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
+            {visibleCompletions.map((completion, index) => <Text key={completion} wrap="truncate-end" color={index + completionStart === completionIndex ? "cyan" : undefined}>{index + completionStart === completionIndex ? "› " : "  "}<Text bold={index + completionStart === completionIndex}>{completion.trim()}</Text><Text dimColor>  {completionDescription(completion)}</Text></Text>)}
+            <Text dimColor>↑↓ choisir · Tab compléter · Entrée exécuter</Text>
+          </Box> : null}
         </>
       )}
-      <Text dimColor>/model choisir · /effort régler · /help commandes · /new nouvelle session · Ctrl+C arrêter</Text>
+      <Text dimColor wrap="truncate-end">Entrée envoyer · Alt/Shift+Entrée ou Ctrl+J nouvelle ligne · ↑↓ rappels · /help</Text>
     </Box>
   );
 }
 
+function Row({ row }: { row: RenderRow }) {
+  return <Text>{row.spans.length ? row.spans.map((span, index) => <Text key={index} color={span.color} bold={span.bold} dimColor={span.dim} inverse={span.inverse}>{span.text}</Text>) : " "}</Text>;
+}
+
+function editorRows(editor: EditorState, columns: number) {
+  const before = cleanTerminalText(editor.value.slice(0, editor.cursor));
+  const after = cleanTerminalText(editor.value.slice(editor.cursor));
+  const cursorCharacter = after.startsWith("\n") || !after ? " " : [...after][0]!;
+  const rows = wrapSpans(editor.value ? [{ text: before }, { text: cursorCharacter, inverse: true }, { text: after.startsWith("\n") ? after : after.slice(cursorCharacter === " " && !after ? 0 : cursorCharacter.length) }] : [{ text: " ", inverse: true }, { text: "Demandez une modification…", dim: true }], columns);
+  const cursorRow = rows.findIndex((row) => row.spans.some((span) => span.inverse));
+  return { rows, start: Math.max(0, cursorRow - 4) };
+}
+function errorText(error: unknown) { return error instanceof Error ? error.message : "Une erreur est survenue."; }
+function taskStatusLines(session: Session): TranscriptLine[] {
+  const task = session.activeTask;
+  return task ? [{ kind: "status", text: `Tâche à poursuivre ou vérifier : ${task.objective}${task.remaining.length ? `\nReste à faire : ${task.remaining.join(" ; ")}` : ""}${task.checks.length ? `\n${task.checks.join("\n")}` : task.changedFiles.length ? "\nDes fichiers ont été modifiés sans vérification enregistrée." : ""}` }] : [];
+}
 function formatDuration(milliseconds: number) {
   const seconds = Math.floor(milliseconds / 1000);
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
-
 export function clearTerminal() {
   if (process.stdout.isTTY) process.stdout.write("\u001B[2J\u001B[3J\u001B[H");
 }

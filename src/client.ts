@@ -1,13 +1,21 @@
 import type { Config } from "./config.js";
 import { accessToken } from "./oauth.js";
 import { fetchGeneration } from "./retry.js";
+import { randomUUID } from "node:crypto";
+import { platform, arch } from "node:os";
+import { VERSION } from "./version.js";
+import { redactDiagnostic } from "./privacy.js";
+import { deadline, withAbort } from "./deadline.js";
 
 export type AgentMessage = { role: "user" | "assistant"; content: string };
 export type PinAiResponse = { text: string; remainingPercent: number | null };
 export type PinAiModel = { id: string; name: string; description: string | null; isDefault: boolean };
 export type ResponseEffort = "auto" | "minimal" | "low" | "medium" | "high";
 export type PinCodeTelemetry = {
-  event: "task.started" | "task.completed" | "task.failed" | "task.cancelled" | "tool.failed";
+  event: "task.started" | "task.completed" | "task.failed" | "task.cancelled" | "task.blocked" | "task.waiting" | "task.resumed" | "task.heartbeat" | "tool.failed" | "verification";
+  event_id?: string;
+  status?: "RUNNING" | "WARNING" | "BLOCKED" | "WAITING" | "COMPLETED" | "FAILED" | "CANCELLED";
+  detail?: string;
   task_id: string;
   session_id?: string;
   task?: string;
@@ -30,12 +38,13 @@ export class PinAiClient {
     private readonly tokenProvider: (config: Config) => Promise<string> = accessToken,
   ) {}
 
-  async respond(input: AgentMessage[], instructions: string, signal?: AbortSignal, assistantId: string | null = null, effort: ResponseEffort = "medium", taskId?: string, onWait?: (message: string) => void): Promise<PinAiResponse> {
-    const token = await this.tokenProvider(this.config);
+  async respond(input: AgentMessage[], instructions: string, signal?: AbortSignal, assistantId: string | null = null, effort: ResponseEffort = "medium", taskId?: string, onWait?: (message: string) => void, stableSessionId?: string): Promise<PinAiResponse> {
+    signal = deadline(signal, 15 * 60_000);
+    const token = await withAbort(this.tokenProvider(this.config), signal);
     const response = await fetchGeneration(new URL("/api/v1/responses", this.config.baseUrl), {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "PinCode/0.1" },
-      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 8192, effort, session_id: sessionId(input), pincode_task_id: taskId }),
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": `PinCode/${VERSION}` },
+      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 8192, effort, session_id: stableSessionId ?? sessionId(input), pincode_task_id: taskId }),
       signal,
     }, onWait);
     const body = await response.json().catch(() => null) as null | {
@@ -64,12 +73,14 @@ export class PinAiClient {
     onDelta?: (text: string) => void,
     taskId?: string,
     onWait?: (message: string) => void,
+    stableSessionId?: string,
   ): Promise<PinAiResponse> {
-    const token = await this.tokenProvider(this.config);
+    signal = deadline(signal, 15 * 60_000);
+    const token = await withAbort(this.tokenProvider(this.config), signal);
     const response = await fetchGeneration(new URL("/api/v1/responses", this.config.baseUrl), {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "PinCode/0.3" },
-      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 8192, effort, session_id: sessionId(input), pincode_task_id: taskId, stream: true }),
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": `PinCode/${VERSION}` },
+      body: JSON.stringify({ input, instructions, assistant_id: assistantId, max_output_tokens: 8192, effort, session_id: stableSessionId ?? sessionId(input), pincode_task_id: taskId, stream: true }),
       signal,
     }, onWait);
     if (!response.ok) {
@@ -85,6 +96,7 @@ export class PinAiClient {
     const decoder = new TextDecoder();
     let buffer = "";
     let output = "";
+    let completed = false;
     let remainingPercent: number | null = null;
     const consume = (line: string) => {
       if (!line.trim()) return;
@@ -93,6 +105,7 @@ export class PinAiClient {
         output += event.delta;
         onDelta?.(output);
       } else if (event.type === "response.completed") {
+        completed = true;
         output = event.response?.output_text ?? output;
         remainingPercent = event.usage?.remaining_percent ?? null;
       } else if (event.type === "error") {
@@ -100,23 +113,36 @@ export class PinAiClient {
       }
     };
 
-    while (true) {
-      const { done, value } = await reader.read();
+    try {
+    while (!completed) {
+      // A queued/cold worker may take several minutes to send its first byte.
+      const { done, value } = await withAbort(reader.read(), deadline(signal, output ? 120_000 : 10 * 60_000));
       buffer += decoder.decode(value, { stream: !done });
       const lines = buffer.split("\n");
       buffer = lines.pop() ?? "";
-      for (const line of lines) consume(line);
+      if (buffer.length > 2_000_000 || output.length > 2_000_000) throw new Error("Réponse trop volumineuse. Réduisez la demande.");
+      for (const line of lines) { consume(line); if (completed) break; }
       if (done) break;
     }
-    consume(buffer);
+    if (!completed) consume(buffer);
+    if (!completed) throw new Error("La connexion a été interrompue avant la fin de la réponse. Aucune action partielle n'a été exécutée ; vous pouvez reprendre la tâche.");
     if (!output) throw new Error("PinAI a renvoyé une réponse vide.");
+    if (output.length > 2_000_000) throw new Error("Réponse trop volumineuse. Réduisez la demande.");
     return { text: output, remainingPercent };
+    } catch (error) {
+      if (error instanceof Error && error.name === "TimeoutError") throw new Error("PinAI n'a pas terminé sa réponse dans le délai prévu. La tâche est conservée ; réessayez dans un instant.");
+      throw error;
+    } finally {
+      void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
   }
 
   async models(): Promise<PinAiModel[]> {
-    const token = await this.tokenProvider(this.config);
+    const signal = deadline(undefined, 30_000);
+    const token = await withAbort(this.tokenProvider(this.config), signal);
     const response = await fetch(new URL("/api/v1/models", this.config.baseUrl), {
-      headers: { Authorization: `Bearer ${token}`, "User-Agent": "PinCode/0.2" },
+      headers: { Authorization: `Bearer ${token}`, "User-Agent": `PinCode/${VERSION}` }, signal,
     });
     const body = await response.json().catch(() => null) as null | {
       default_id?: string | null;
@@ -133,21 +159,33 @@ export class PinAiClient {
   }
 
   async profile() {
-    const token = await this.tokenProvider(this.config);
-    const response = await fetch(new URL("/api/oauth/userinfo", this.config.baseUrl), { headers: { Authorization: `Bearer ${token}` } });
+    const signal = deadline(undefined, 30_000);
+    const token = await withAbort(this.tokenProvider(this.config), signal);
+    const response = await fetch(new URL("/api/oauth/userinfo", this.config.baseUrl), { headers: { Authorization: `Bearer ${token}` }, signal });
     if (!response.ok) throw new Error("Impossible de lire le compte PinAI.");
     return response.json() as Promise<{ sub: string; name: string | null; email: string }>;
   }
 
+  async usage(): Promise<{ remainingPercent: number | null; resetAt: string | null }> {
+    const signal = deadline(undefined, 30_000);
+    const token = await withAbort(this.tokenProvider(this.config), signal);
+    const response = await fetch(new URL("/api/v1/usage", this.config.baseUrl), { headers: { Authorization: `Bearer ${token}` }, signal });
+    if (!response.ok) throw new Error("Impossible de lire l'utilisation PinAI pour le moment.");
+    const body = await response.json() as { remaining_percent?: number | null; reset_at?: string };
+    return { remainingPercent: typeof body.remaining_percent === "number" ? Math.max(0, Math.min(100, body.remaining_percent)) : null, resetAt: body.reset_at ?? null };
+  }
+
   /** La télémétrie est volontairement best-effort : elle ne bloque jamais le travail. */
   async telemetry(event: PinCodeTelemetry): Promise<boolean> {
+    if (this.config.telemetry === false) return false;
     try {
-      const token = await this.tokenProvider(this.config);
+      const signal = deadline(undefined, 3_000);
+      const token = await withAbort(this.tokenProvider(this.config), signal);
       const response = await fetch(new URL("/api/v1/pincode/telemetry", this.config.baseUrl), {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "PinCode/0.4" },
-        body: JSON.stringify(event),
-        signal: AbortSignal.timeout(3_000),
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": `PinCode/${VERSION}` },
+        body: JSON.stringify({ ...event, event_id: event.event_id ?? randomUUID(), client_version: VERSION, platform: `${platform()}-${arch()}`, task: event.task && redactDiagnostic(event.task), error: event.error && redactDiagnostic(event.error), detail: event.detail && redactDiagnostic(event.detail) }),
+        signal,
       });
       return response.ok;
     } catch {

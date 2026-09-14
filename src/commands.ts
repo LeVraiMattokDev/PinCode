@@ -6,8 +6,14 @@ export const commandHelp = [
   "/model <numéro ou nom> — choisir un modèle",
   "/plan <demande> — préparer un plan sans modifier les fichiers",
   "/diff — consulter les changements Git",
-  "/sessions — voir les sessions sauvegardées",
+  "/sessions [recherche] — retrouver une session par nom ou contenu",
   "/resume <identifiant> — reprendre une session",
+  "/rename <nom> — nommer la session actuelle",
+  "/history — réafficher toute la conversation de la session",
+  "/usage — afficher l'utilisation et la prochaine remise à zéro",
+  "/changes [tâche] — voir les fichiers modifiés par PinCode",
+  "/undo [tâche] — restaurer les changements après confirmation",
+  "/mcp — afficher les serveurs et outils configurés",
   "/effort <rapide|équilibré|approfondi> — régler la profondeur",
   "/mode <read-only|workspace|autonomous> — changer les permissions",
   "/whoami — afficher le compte PinAI connecté",
@@ -15,15 +21,25 @@ export const commandHelp = [
   "/new — commencer une nouvelle session",
   "/clear — nettoyer l'écran sans effacer la session",
   "/quit — quitter PinCode",
+  "",
+  "Entrée : envoyer · Alt/Shift+Entrée ou Ctrl+J : nouvelle ligne",
+  "↑↓ : rappels et déplacement · Page↑/Page↓ : parcourir la conversation",
+  "Tab : compléter · Coller : insérer le texte sans l'envoyer",
 ].join("\n");
 
-const commands = ["/model ", "/effort ", "/mode ", "/plan ", "/diff", "/sessions", "/resume ", "/whoami", "/status", "/new", "/clear", "/help", "/quit"];
+const commands = ["/model ", "/effort ", "/mode ", "/plan ", "/diff", "/sessions", "/resume ", "/rename ", "/history", "/usage", "/changes", "/undo", "/mcp", "/whoami", "/status", "/new", "/clear", "/help", "/quit"];
 
 const descriptions: Record<string, string> = {
   "/plan": "Préparer un plan en lecture seule",
   "/diff": "Consulter les changements Git",
   "/sessions": "Lister les sessions du projet",
   "/resume": "Reprendre une session sauvegardée",
+  "/rename": "Nommer la session",
+  "/history": "Réafficher toute la conversation",
+  "/usage": "Consulter l'utilisation du forfait",
+  "/changes": "Voir les changements de la dernière tâche",
+  "/undo": "Annuler les changements après confirmation",
+  "/mcp": "Consulter les outils MCP configurés",
   "/model": "Choisir le modèle",
   "/effort": "Régler la profondeur de réflexion",
   "/mode": "Changer les permissions",
