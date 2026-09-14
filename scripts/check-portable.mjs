@@ -42,10 +42,10 @@ try {
   const loader = join(temporary, "guard.mjs");
   const portableRoot = await realpath(portable);
   const shared = `
-const root = ${JSON.stringify(portableRoot)};
+const root = realpathSync.native(${JSON.stringify(portableRoot)});
 const audit = ${JSON.stringify(audit)};
 function inspect(filename) {
-  const canonical = realpathSync(filename);
+  const canonical = realpathSync.native(filename);
   const rel = relative(root, canonical);
   const inside = rel === '' || (!rel.startsWith('..' + sep) && rel !== '..' && !isAbsolute(rel));
   appendFileSync(audit, (inside ? 'INSIDE' : 'OUTSIDE') + '\\t' + canonical + '\\n');
