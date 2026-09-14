@@ -31,7 +31,7 @@ assert.ok(contains(canonicalTempParent, canonicalTemporary) && canonicalTemporar
 try {
   assert.ok(!contains(canonicalRoot, canonicalTemporary), "TMPDIR doit désigner un dossier extérieur au dépôt pour vérifier l'isolation.");
   const portable = join(temporary, "portable");
-  await cp(source, portable, { recursive: true, dereference: true });
+  await cp(source, portable, { recursive: true, dereference: false, verbatimSymlinks: true });
   const executable = join(portable, "runtime", process.platform === "win32" ? "node.exe" : "node");
   const cli = join(portable, "dist", "cli.js");
   const isolatedHome = join(temporary, "profile");
@@ -67,7 +67,7 @@ function inspect(filename) {
   assert.doesNotMatch(`${version.stderr}\n${help.stderr}`, /connectez-vous|authentification|unauthorized|ECONNREFUSED|Cannot find (?:module|package)/i);
   // keytar is intentionally loaded lazily by the CLI. Check the shipped native
   // module explicitly without calling any credential-store operation.
-  await run(executable, [...nodeArgs, "--input-type=commonjs", "-e", "const keytar = require('keytar'); if (typeof keytar.getPassword !== 'function') throw new Error('API keytar absente');"], options);
+  await run(executable, [...nodeArgs, "--input-type=commonjs", "-e", "const { homedir } = require('node:os'); if (homedir() !== process.env.USERPROFILE) throw new Error('Profil utilisateur non isolé'); const keytar = require('keytar'); if (typeof keytar.getPassword !== 'function') throw new Error('API keytar absente');"], options);
   const modules = (await readFile(audit, "utf8")).trim().split("\n").filter(Boolean);
   assert.ok(modules.length, "Aucun module contrôlé : l'audit de résolution n'a pas fonctionné.");
   assert.ok(modules.every((line) => line.startsWith("INSIDE\t")), "Une dépendance externe au portable a été résolue.");
