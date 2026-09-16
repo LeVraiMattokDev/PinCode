@@ -3,7 +3,8 @@ import { render } from "ink";
 import { App, clearTerminal } from "./ui.js";
 import { PinAiClient } from "./client.js";
 import { loadConfig, normalizeBaseUrl, saveConfig } from "./config.js";
-import { login, logout } from "./oauth.js";
+import { connecterAvecCle, deconnecterTout, login, logout } from "./oauth.js";
+import { aUnAcces, choisirAcces } from "./acces.js";
 import { uninstallPinCode } from "./uninstall.js";
 import type { PermissionMode } from "./permissions.js";
 import { findWorkspace } from "./workspace.js";
@@ -31,12 +32,27 @@ async function main() {
     const urlIndex = args.indexOf("--url");
     const requestedUrl = urlIndex >= 0 ? args[urlIndex + 1] : undefined;
     if (requestedUrl) { config.baseUrl = normalizeBaseUrl(requestedUrl); await saveConfig(config); }
-    process.stdout.write("Connexion à PinAI…\n");
-    await login(config);
-    process.stdout.write("PinCode est connecté à votre compte PinAI.\n");
+
+    // Une clé passée en argument : le chemin des machines sans navigateur et
+    // des intégrations continues, qui ne peuvent répondre à aucune question.
+    const cle = valueAfter(args, "--api-key");
+    if (cle) {
+      await connecterAvecCle(config, cle);
+      process.stdout.write("Clé API enregistrée. PinCode s'en servira pour tous ses appels.\n");
+      return;
+    }
+    // Hors terminal interactif on ne peut rien demander : OAuth reste le seul
+    // chemin, et il dira lui-même s'il ne trouve pas de navigateur.
+    if (!process.stdin.isTTY) {
+      process.stdout.write("Connexion à PinAI…\n");
+      await login(config);
+      process.stdout.write("PinCode est connecté à votre compte PinAI.\n");
+      return;
+    }
+    if (!(await choisirAcces(config))) process.exitCode = 1;
     return;
   }
-  if (command === "logout") { await logout(config); process.stdout.write("PinCode est déconnecté.\n"); return; }
+  if (command === "logout") { await deconnecterTout(config); process.stdout.write("PinCode est déconnecté.\n"); return; }
   if (command === "uninstall") {
     await uninstallPinCode(args.includes("--purge"));
     await logout(config).catch(() => undefined);
@@ -84,6 +100,13 @@ async function main() {
     return;
   }
   if (!process.stdin.isTTY) throw new Error("Utilisez pincode exec pour une exécution non interactive.");
+  // Le premier lancement tombait sur « aucun accès enregistré » au premier
+  // message, une fois l'interface déjà ouverte. La question se pose maintenant
+  // avant : Ink et une invite de saisie ne cohabitent pas.
+  if (!(await aUnAcces(config)) && !(await choisirAcces(config))) {
+    process.exitCode = 1;
+    return;
+  }
   clearTerminal();
   render(<App client={new PinAiClient(config)} workspace={workspace} initialMode={modeValue as PermissionMode} onMcp={mcpSummary} diagnosticsEnabled={config.telemetry !== false} />, { exitOnCtrlC: false });
 }
@@ -97,7 +120,7 @@ function valueAfter(args: string[], key: string) {
 
 function help() {
   process.stdout.write(`Version ${VERSION}\nNouveau : pincode doctor, update, --version, mcp, privacy on|off\nExécution sans interface :\n  pincode exec --model "Rabbit 1" [--mode read-only|workspace|autonomous] [--max-steps 40] [--json] -- "Consigne"\nLes confirmations sont refusées en mode non interactif ; aucune permission implicite.\nSessions : /sessions, /resume, /rename, /history, /changes, /undo, /usage, /mcp\n\n`);
-  process.stdout.write(`PinCode — l'agent de programmation PinAI\n\nUtilisation :\n  pincode login [--url https://ai.pinstudio.ch]\n  pincode [--cwd chemin] [--mode workspace]\n  pincode models\n  pincode whoami\n  pincode logout\n  pincode uninstall [--purge]\n\nDans PinCode : /model, /effort, /mode, /whoami, /status, /new, /clear, /help, /quit\nAppuyez sur Tab pour compléter une commande.\nModes : read-only, workspace, autonomous\n`);
+  process.stdout.write(`PinCode — l'agent de programmation PinAI\n\nUtilisation :\n  pincode login [--url https://ai.pinstudio.ch] [--api-key pinai_…]\n  pincode [--cwd chemin] [--mode workspace]\n  pincode models\n  pincode whoami\n  pincode logout\n  pincode uninstall [--purge]\n\nDans PinCode : /model, /effort, /mode, /whoami, /status, /new, /clear, /help, /quit\nAppuyez sur Tab pour compléter une commande.\nModes : read-only, workspace, autonomous\n`);
 }
 
 main().catch((error) => { process.stderr.write(`${error instanceof Error ? error.message : "Erreur PinCode"}\n`); process.exitCode = 1; });

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { configDirectory } from "./config.js";
 import { withFileLock } from "./file-lock.js";
 import type { Config } from "./config.js";
-import { clearTokens, readTokens, writeTokens, type StoredTokens } from "./token-store.js";
+import { clearApiKey, clearTokens, readApiKey, readTokens, writeTokens, type StoredTokens } from "./token-store.js";
 
 export function createPkce() {
   const verifier = randomBytes(48).toString("base64url");
@@ -81,9 +81,23 @@ async function tokenLock<T>(config: Config, action: () => Promise<T>): Promise<T
   await mkdir(configDirectory, { recursive: true, mode: 0o700 });
   return withFileLock(join(configDirectory, `oauth-${credentialKey(config)}.lock`), action, 25_000);
 }
+/**
+ * L'identifiant à présenter au serveur, quelle que soit sa nature.
+ *
+ * Une clé API l'emporte sur une session OAuth quand les deux existent : elle a
+ * été posée explicitement, alors qu'une session peut traîner d'un ancien
+ * `pincode login`. Elle ne périme pas et ne se renouvelle pas, d'où le retour
+ * immédiat — tout ce qui suit ne concerne que les jetons OAuth.
+ *
+ * Côté serveur, les deux arrivent dans le même en-tête `Authorization` et
+ * `authenticateApiPrincipal` les distingue lui-même.
+ */
 export async function accessToken(config: Config): Promise<string> {
+  const cle = await readApiKey(config);
+  if (cle) return cle;
+
   const current = await readTokens(config);
-  if (!current) throw new Error("Vous n'êtes pas connecté. Lancez `pincode login`.");
+  if (!current) throw new Error("Aucun accès enregistré. Lancez `pincode login`.");
   if (current.expiresAt > Date.now() + 60_000) return current.accessToken;
   const key = credentialKey(config);
   const pending = refreshes.get(key);
@@ -116,6 +130,19 @@ export function isRevokedRefresh(status: number, error: unknown) {
   return (status === 400 || status === 401) && error === "invalid_grant";
 }
 
+/** Enregistre une clé API et écarte la session OAuth, pour n'avoir qu'un accès. */
+export async function connecterAvecCle(config: Config, cle: string) {
+  const { writeApiKey, cleApiValide } = await import("./token-store.js");
+  const valeur = cle.trim();
+  if (!cleApiValide(valeur)) {
+    throw new Error("Cette clé ne ressemble pas à une clé PinAI. Elle commence par « pinai_ » et se copie depuis la console, à sa création.");
+  }
+  await writeApiKey(config, valeur);
+  // Deux accès valides pour un même serveur rendraient « qui suis-je »
+  // ambigu, et la révocation de l'un sans effet visible.
+  await logout(config).catch(() => undefined);
+}
+
 export async function logout(config: Config) {
   // Serialize with token rotation, so an in-flight refresh cannot sign back in
   // after logout or overwrite a newly authorized account.
@@ -124,4 +151,10 @@ export async function logout(config: Config) {
   if (tokens) await fetch(new URL("/api/oauth/revoke", config.baseUrl), { method: "POST", signal: AbortSignal.timeout(10_000), body: new URLSearchParams({ token: tokens.refreshToken, client_id: config.clientId }) }).catch(() => undefined);
   await clearTokens(config);
   });
+}
+
+/** Retire tout accès enregistré pour ce serveur, clé comprise. */
+export async function deconnecterTout(config: Config) {
+  await logout(config).catch(() => undefined);
+  await clearApiKey(config);
 }
