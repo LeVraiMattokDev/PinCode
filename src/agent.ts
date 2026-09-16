@@ -207,6 +207,16 @@ export async function runAgent(
         continue;
       }
       invalidResponses = 0;
+
+      // Le serveur renvoie le reste du cycle à chaque tour, et la boucle ne le
+      // lisait qu'au tour final : une grosse tâche enchaînait les tours jusqu'à
+      // dépasser la limite, puis se terminait sur un 402 sec au milieu du
+      // travail. On s'arrête proprement tant qu'il reste de quoi le dire.
+      if (response.remainingPercent !== null && response.remainingPercent <= 0) {
+        await telemetry({ event: "task.failed", task_id: taskId, error: "quota épuisé", stage: "quota" });
+        throw new Error("Votre limite d'utilisation est atteinte : la tâche s'arrête ici. Le travail déjà effectué est conservé — relancez au prochain cycle, ou changez de forfait.");
+      }
+
       if (envelope.type === "final") {
         return await finish(envelope.message, envelope.status ?? "completed");
       }
