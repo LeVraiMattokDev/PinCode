@@ -55,7 +55,9 @@ export async function choisirAcces(config: Config): Promise<boolean> {
 
     process.stdout.write(
       "\nCréez une clé sur https://ai.pinstudio.ch/console/cles, avec l'autorisation\n" +
-        "« ai.generate ». Elle ne s'affiche qu'une fois, à sa création.\n\n",
+        "« ai.generate » et la destination « PinCode » — c'est elle qui fait\n" +
+        "consommer votre forfait plutôt que des crédits prépayés.\n" +
+        "La clé ne s'affiche qu'une fois, à sa création.\n\n",
     );
     const cle = (await rl.question("Clé API : ")).trim();
     if (!cle) {
