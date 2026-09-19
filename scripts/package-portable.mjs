@@ -2,6 +2,8 @@ import { chmod, copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/pro
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { posixLauncher } from "./posix-launcher.mjs";
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const platform = { win32: "windows", darwin: "macos", linux: "linux" }[process.platform];
 if (!platform) throw new Error(`Plateforme non prise en charge : ${process.platform}`);
@@ -28,7 +30,7 @@ if (process.platform === "win32") {
   await writeFile(join(destination, "pincode.cmd"), "@echo off\r\n\"%~dp0runtime\\node.exe\" \"%~dp0dist\\cli.js\" %*\r\n");
 } else {
   const launcher = join(destination, "pincode");
-  await writeFile(launcher, "#!/bin/sh\nHERE=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$HERE/runtime/node\" \"$HERE/dist/cli.js\" \"$@\"\n");
+  await writeFile(launcher, posixLauncher);
   await chmod(launcher, 0o755);
   await chmod(join(destination, "runtime", "node"), 0o755);
 }
