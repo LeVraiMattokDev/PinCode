@@ -9,9 +9,34 @@ on:
 permissions:
   contents: write
 
+env:
+  # Les archives sont envoyées directement dans la release : les assets de
+  # release ne consomment pas le quota de stockage des artefacts Actions.
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ github.ref_name }}
+
 jobs:
+  prepare:
+    name: Brouillon de release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      # Un seul job crée le brouillon, pour que les quatre jobs de packaging
+      # n'entrent pas en concurrence sur la création de la même release.
+      - name: Créer le brouillon
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "La release $TAG existe déjà."
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "$TAG"
+          fi
+
   package:
     name: ${{ matrix.os }}
+    needs: prepare
+    # Sur un déclenchement manuel, prepare est ignoré : les paquets sont tout de
+    # même construits et vérifiés, sans rien publier.
+    if: always() && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
@@ -54,30 +79,32 @@ jobs:
         run: |
           folder="$(find release -mindepth 1 -maxdepth 1 -type d | head -n 1)"
           tar -C "$folder" -czf "release/$(basename "$folder").tar.gz" .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pincode-${{ runner.os }}-${{ runner.arch }}
-          path: |
-            release/*.zip
-            release/*.tar.gz
-          if-no-files-found: error
+      - name: Publier les archives
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          shopt -s nullglob
+          archives=(release/*.zip release/*.tar.gz)
+          if [ ${#archives[@]} -eq 0 ]; then
+            echo "Aucune archive produite." >&2
+            exit 1
+          fi
+          gh release upload "$TAG" "${archives[@]}" --repo "$GITHUB_REPOSITORY" --clobber
 
-  release:
+  publish:
+    name: Empreintes et publication
     if: startsWith(github.ref, 'refs/tags/v')
     needs: package
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: pincode-*
-          path: assets
-          merge-multiple: true
+      # Les empreintes sont calculées sur les archives telles que publiées,
+      # puis la release quitte l'état de brouillon.
       - name: Empreintes SHA-256
-        shell: bash
         run: |
+          mkdir assets
           cd assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.zip' --pattern '*.tar.gz'
           sha256sum *.zip *.tar.gz > SHA256SUMS
-      - uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: assets/*
+          gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Publier la release
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
