@@ -20,7 +20,7 @@ import { EngineHttpError, startEngine } from "./runtime.js";
 
 type Finish = { message: string; status: "completed" | "warning" | "blocked" };
 type EngineMessage = { info: { error?: { name?: string; data?: { message?: string } }; finish?: string }; parts: { type: string; text?: string }[] };
-export type AgentOptions = { maxSteps?: number; depth?: number; save?: boolean; engineDirectory?: string; resume?: boolean };
+export type AgentOptions = { maxSteps?: number; depth?: number; save?: boolean; engineDirectory?: string; resume?: boolean; planning?: boolean; build?: boolean };
 export type NativeAgentHooks = AgentHooks & { progress?: (progress: AgentProgress) => void; message?: (text: string) => void };
 
 /** The production agent is OpenCode. Existing PinCode sessions and guarded tools remain the boundary. */
@@ -28,17 +28,24 @@ export async function runAgent(client: PinAiClient, session: Session, prompt: st
   mode: PermissionMode, hooks: NativeAgentHooks, userSignal?: AbortSignal, options: AgentOptions = {}) {
   if (!session.assistantId) throw new Error("Choisissez un modèle avec /model avant de commencer.");
   if (!/^[a-zA-Z0-9_-]+$/.test(session.id)) throw new Error("Identifiant de session invalide.");
+  if (options.build && (options.resume || options.planning)) throw new Error("Choisissez soit préparer, soit reprendre, soit exécuter un plan.");
+  if (options.resume && !session.activeTask) throw new Error("Aucune tâche à reprendre dans cette session.");
+  const previous = !options.build && !options.planning && session.activeTask && (options.resume || /^(continue|reprends|reprendre)\b/i.test(prompt.trim())) ? session.activeTask : undefined;
+  const planning = options.planning || previous?.kind === "plan";
+  if (planning) mode = "read-only";
+  const plan = options.build ? session.savedPlan : undefined;
+  if (options.build && (!plan || plan.status !== "completed" || plan.task.kind !== "plan" || !plan.task.remaining.length)) throw new Error("Aucun plan prêt à exécuter. Préparez-le avec /plan <demande>.");
+  if (options.build && session.activeTask?.kind === "plan") throw new Error("Le plan est encore en préparation. Reprenez-le avec /continue avant /build.");
+  if (options.build && mode === "read-only") throw new Error("Le mode read-only interdit l'exécution du plan. Choisissez /mode workspace, puis /build.");
   const stop = new AbortController();
   const signal = deadline(userSignal ? AbortSignal.any([userSignal, stop.signal]) : stop.signal, 30 * 60_000);
-  const models = await withAbort(client.models(), deadline(signal, 30_000));
+  const models = await withAbort(client.models(signal), deadline(signal, 30_000));
   if (!models.some((model) => model.id === session.assistantId)) throw new Error("Ce modèle n'est plus disponible avec votre forfait. Choisissez-en un autre avec /model.");
   const maxSteps = Math.max(1, Math.min(100, options.maxSteps ?? 100));
-  if (options.resume && !session.activeTask) throw new Error("Aucune tâche à reprendre dans cette session.");
-  const previous = session.activeTask && (options.resume || /^(continue|reprends|reprendre)\b/i.test(prompt.trim())) ? session.activeTask : undefined;
   const taskId = previous?.id ?? randomUUID();
   const started = Date.now();
-  const task: TaskState = { id: taskId, objective: previous?.objective ?? prompt,
-    startedAt: previous?.startedAt ?? new Date().toISOString(), decisions: [...previous?.decisions ?? []], remaining: [...previous?.remaining ?? []],
+  const task: TaskState = { id: taskId, kind: planning ? "plan" : "work", objective: previous?.objective ?? plan?.task.objective ?? prompt,
+    startedAt: previous?.startedAt ?? new Date().toISOString(), decisions: [...previous?.decisions ?? plan?.task.decisions ?? []], remaining: [...previous?.remaining ?? plan?.task.remaining ?? []],
     changedFiles: [...previous?.changedFiles ?? []], checks: [...previous?.checks ?? []] };
   session.activeTask = task; session.lastTaskId = taskId;
   let requests = 0; let actions = 0; let quota: number | null = null;
@@ -134,7 +141,11 @@ export async function runAgent(client: PinAiClient, session: Session, prompt: st
   const heartbeat = setInterval(() => { void telemetry({ event: "task.heartbeat", task_id: taskId }); }, 30_000);
   heartbeat.unref();
   const finish = async (requested: Finish) => {
-    const status = finalAssessment(task, requested.status);
+    // A plan's remaining steps describe future implementation, not unfinished planning.
+    let status: Finish["status"] = finalAssessment(planning ? { ...task, remaining: [] } : task, requested.status);
+    if (planning && !task.remaining.length && status === "completed") status = "warning";
+    session.lastTask = { task: structuredClone(task), status, message: requested.message, finishedAt: new Date().toISOString() };
+    if (planning && status === "completed") session.savedPlan = structuredClone(session.lastTask);
     session.messages.push({ role: "assistant", content: JSON.stringify({ type: "final", message: requested.message, status }) });
     if (status === "completed") delete session.activeTask;
     await persist();
@@ -146,12 +157,13 @@ export async function runAgent(client: PinAiClient, session: Session, prompt: st
     const instructions = await projectInstructions(workspace);
     const migrationHistory = session.opencodeSessionId ? "" : compactHistory(session.messages).map((m) => `${m.role}: ${m.content}`).join("\n");
     session.messages.push({ role: "user", content: prompt });
+    if (options.build) delete session.savedPlan;
     await persist();
     void telemetry({ event: "task.started", task_id: taskId, task: prompt.slice(0, 10_000) });
     hooks.activity("Démarrage du moteur OpenCode");
     bridge = await startBridge({ client, readOnly: mode === "read-only", delegated: Boolean(options.depth), maxRequests: maxSteps,
       context: () => ({ assistantId: session.assistantId!, taskId, sessionId: session.id, effort: session.effort ?? "medium", signal,
-        instructions: `Environnement PinCode avec moteur OpenCode. Utilise les appels d'outils natifs déclarés, pas les anciens objets JSON type/tool.\nInspecte avant de modifier, conserve le travail existant, respecte les permissions. Pour un travail en plusieurs étapes, utilise pincode_update_plan avec les décisions et le reste à faire, puis actualise ce plan au fil du travail. Tu peux déléguer jusqu’à deux inspections indépendantes en lecture seule avec pincode_delegate. Explique brièvement ce que tu entreprends avant les actions importantes. Vérifie les changements avec les commandes pertinentes et preview_changes.\nTermine obligatoirement avec pincode_finish : résumé, vérifications réelles et status completed/warning/blocked. N'annonce pas un succès en cas d'échec ou de vérification impossible.\nMode : ${mode}.\n${taskReminder(task)}\nInstructions du projet :\n${instructions.slice(0, 20_000)}` }),
+        instructions: `Environnement PinCode avec moteur OpenCode. Utilise les appels d'outils natifs déclarés, pas les anciens objets JSON type/tool.\nInspecte avant de modifier, conserve le travail existant, respecte les permissions. Pour un travail en plusieurs étapes, utilise pincode_update_plan avec les décisions et le reste à faire, puis actualise ce plan au fil du travail. Tu peux déléguer jusqu’à deux inspections indépendantes en lecture seule avec pincode_delegate. Explique brièvement ce que tu entreprends avant les actions importantes. Vérifie les changements avec les commandes pertinentes et preview_changes.\nTermine obligatoirement avec pincode_finish : résumé, vérifications réelles et status completed/warning/blocked. N'annonce pas un succès en cas d'échec ou de vérification impossible.\nMode : ${mode}.\n${planning ? "PLANIFICATION UNIQUEMENT : inspecte en lecture seule, puis enregistre un plan concret avec pincode_update_plan. Garde les étapes de réalisation dans remaining pour leur future exécution. Termine avec status=completed lorsque le plan est prêt ; ne réalise pas le plan. Son exécution requiert /build explicite de l’utilisateur." : "RÉALISATION : accomplis l’objectif, actualise les étapes restantes et vérifie les changements. Une liste d’intentions seule ne termine pas cette tâche."}\n${taskReminder(task)}\nInstructions du projet :\n${instructions.slice(0, 20_000)}` }),
       execute, finalMessage: () => state.finish?.message,
       onRequest: () => { requests++; hooks.activity("Réponse du modèle en cours"); report(); },
       onResponse: async (result) => {
@@ -192,6 +204,7 @@ export async function runAgent(client: PinAiClient, session: Session, prompt: st
     return await finish({ message: `${text ? `${text}\n\n` : ""}La tâche n'a pas été clôturée par le moteur (limite d'étapes ou réponse incomplète). Le travail est conservé.`, status: "blocked" });
   } catch (error) {
     if (state.blocked && !userSignal?.aborted) return await finish({ message: state.blocked, status: "blocked" });
+    session.lastTask = { task: structuredClone(task), status: userSignal?.aborted ? "cancelled" : "failed", message: error instanceof Error ? error.message : "Erreur du moteur", finishedAt: new Date().toISOString() };
     await persist();
     await telemetry({ event: userSignal?.aborted ? "task.cancelled" : "task.failed", task_id: taskId, error: error instanceof Error ? error.message : "Erreur du moteur", stage: "opencode" });
     throw error;

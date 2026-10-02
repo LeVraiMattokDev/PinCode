@@ -4,7 +4,8 @@ import type { ResponseEffort } from "./client.js";
 export const commandHelp = [
   "/model — voir les modèles disponibles",
   "/model <numéro ou nom> — choisir un modèle",
-  "/plan <demande> — préparer un plan sans modifier les fichiers",
+  "/plan [demande] — préparer un plan en lecture seule ou revoir le plan prêt",
+  "/build [instruction] — exécuter explicitement le plan préparé",
   "/continue [instruction] — reprendre le travail interrompu et son plan",
   "/task — voir le plan, les fichiers et les vérifications",
   "/diff — consulter les changements Git",
@@ -30,12 +31,13 @@ export const commandHelp = [
   "Tab : compléter · Coller : insérer le texte sans l'envoyer",
 ].join("\n");
 
-const commands = ["/model ", "/effort ", "/mode ", "/plan ", "/continue", "/task", "/diff", "/sessions", "/resume ", "/rename ", "/history", "/usage", "/changes", "/undo", "/mcp", "/whoami", "/status", "/new", "/clear", "/help", "/quit"];
+const commands = ["/model ", "/effort ", "/mode ", "/plan ", "/build", "/continue", "/task", "/diff", "/sessions", "/resume ", "/rename ", "/history", "/usage", "/changes", "/undo", "/mcp", "/whoami", "/status", "/new", "/clear", "/help", "/quit"];
 
 const descriptions: Record<string, string> = {
   "/continue": "Reprendre la tâche interrompue",
   "/task": "Voir le plan et les vérifications",
-  "/plan": "Préparer un plan en lecture seule",
+  "/plan": "Préparer ou consulter un plan",
+  "/build": "Exécuter le plan préparé",
   "/diff": "Consulter les changements Git",
   "/sessions": "Lister les sessions du projet",
   "/resume": "Reprendre une session sauvegardée",

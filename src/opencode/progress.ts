@@ -1,4 +1,4 @@
-import type { TaskState } from "../session.js";
+import type { TaskReport, TaskState } from "../session.js";
 
 export type AgentProgress = {
   task: TaskState;
@@ -16,4 +16,10 @@ export function taskDetails(task: TaskState) {
     `Fichiers modifiés :\n${task.changedFiles.join("\n") || "Aucun fichier enregistré."}`,
     `Vérifications :\n${task.checks.join("\n") || "Aucune vérification exécutée."}`,
   ].join("\n\n");
+}
+
+
+export function taskReportDetails(report: TaskReport) {
+  const labels = { completed: "Terminé", warning: "À vérifier", blocked: "Bloqué", cancelled: "Arrêté", failed: "Échec" };
+  return `${labels[report.status]} · ${report.finishedAt}\n${report.message}\n\n${taskDetails(report.task)}`;
 }

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PinAiClient } from "../src/client.js";
 import { runAgent } from "../src/opencode/agent.js";
-import type { Session } from "../src/session.js";
+import { createSessionStore, type Session } from "../src/session.js";
 
 type ScriptStep = { tool: string; args: Record<string, unknown>; text?: string } | { text: string } | { pending: () => void; disconnected: () => void } | { error: string; status: number };
 
@@ -59,6 +59,8 @@ test("OpenCode réel : lire, corriger, tester et terminer via PinAI et les outil
     assert.equal(await readFile(join(f.directory, "value.cjs"), "utf8"), "module.exports = 42;\n");
     assert.match(result.verification.join("\n"), /OK : npm test/);
     assert.equal(f.session.activeTask, undefined);
+    assert.equal(f.session.lastTask?.status, "completed");
+    assert.match(f.session.lastTask?.task.checks.join("\n") ?? "", /OK : npm test/);
     assert.equal(f.received.length, 5, "finish ne doit pas consommer un appel modèle supplémentaire");
     assert.ok(f.received[1]!.input.some((message: any) => message.role === "tool" && message.tool_call_id === "call_1"));
     assert.ok(f.received.every((request) => request.session_id === f.session.id && request.pincode_task_id === result.taskId));
@@ -124,6 +126,7 @@ test("OpenCode réel : annuler coupe la génération et termine les processus lo
     abort.abort(new Error("interruption demandée"));
     await rejected; await closed;
     assert.ok(f.session.activeTask); assert.equal(f.received.length, 1);
+    assert.equal(f.session.lastTask?.status, "cancelled");
     assert.equal(f.session.opencodeSessionId, undefined);
   } finally { abort.abort(); await f.close(); }
 });
@@ -181,5 +184,60 @@ test("OpenCode réel : plan visible, commentaire validé et reprise des changeme
     assert.equal(f.received.length, 8);
     assert.equal(updates.at(-1)!.requests, 5);
     assert.deepEqual(f.failures, []);
+  } finally { await f.close(); }
+});
+
+
+test("OpenCode réel : préparer, sauvegarder puis réaliser explicitement un plan", { timeout: 90_000 }, async () => {
+  const f = await fixture([
+    { tool: "pincode_list_files", args: {} },
+    { tool: "pincode_update_plan", args: { decisions: ["Note en texte brut"], remaining: ["Créer note.txt", "Exécuter npm test"] } },
+    { tool: "pincode_finish", args: { message: "Plan prêt à réaliser.", status: "completed" } },
+    { tool: "pincode_write_file", args: { path: "note.txt", content: "Note validée" } },
+    { tool: "pincode_run_command", args: { command: "npm test" } },
+    { tool: "pincode_update_plan", args: { decisions: ["Note en texte brut"], remaining: [] } },
+    { tool: "pincode_finish", args: { message: "Note créée et testée.", status: "completed" } },
+  ]);
+  try {
+    await writeFile(join(f.directory, "package.json"), JSON.stringify({ scripts: { test: "node check.cjs" } }));
+    await writeFile(join(f.directory, "check.cjs"), "require('node:assert/strict').equal(require('node:fs').readFileSync('note.txt', 'utf8'), 'Note validée');");
+    const hooks = { activity() {}, confirm: async () => false };
+    const options = { save: false, engineDirectory: join(f.directory, ".engine") };
+    const planned = await runAgent(f.client, f.session, "Créer une note validée", f.directory, "autonomous", hooks, undefined, { ...options, planning: true });
+    assert.equal(planned.status, "completed");
+    assert.equal(f.session.activeTask, undefined);
+    await assert.rejects(access(join(f.directory, "note.txt")));
+    for (const body of f.received) assert.ok(body.tools.every((tool: any) => !["pincode_write_file", "pincode_edit_file", "pincode_apply_patch", "pincode_mcp_call"].includes(tool.function.name)));
+    assert.deepEqual(f.session.savedPlan?.task.remaining, ["Créer note.txt", "Exécuter npm test"]);
+    const storage = createSessionStore(join(f.directory, ".sessions"));
+    await storage.saveSession(f.session);
+    const restored = await createSessionStore(join(f.directory, ".sessions")).loadSession(f.directory);
+    assert.equal(restored.savedPlan?.task.kind, "plan");
+    await assert.rejects(runAgent(f.client, restored, "Réalise", f.directory, "read-only", hooks, undefined, { ...options, build: true }), /read-only/);
+    assert.equal(f.received.length, 3); assert.ok(restored.savedPlan);
+    const built = await runAgent(f.client, restored, "Réalise le plan", f.directory, "workspace", hooks, undefined, { ...options, build: true });
+    assert.equal(built.status, "completed"); assert.notEqual(built.taskId, planned.taskId);
+    assert.match(f.received[3]!.instructions, /Créer note.txt/);
+    assert.match(f.received[3]!.instructions, /Note en texte brut/);
+    assert.equal(restored.savedPlan, undefined); assert.equal(restored.activeTask, undefined);
+    assert.equal(restored.lastTask?.task.objective, "Créer une note validée");
+    await storage.saveSession(restored);
+    const reopened = await createSessionStore(join(f.directory, ".sessions")).loadSession(f.directory);
+    assert.equal(reopened.lastTask?.status, "completed");
+    assert.deepEqual(reopened.lastTask?.task.changedFiles, ["note.txt"]);
+    assert.match(reopened.lastTask?.task.checks.join("\n") ?? "", /OK : npm test/);
+    assert.equal(f.received.length, 7); assert.deepEqual(f.failures, []);
+  } finally { await f.close(); }
+});
+
+test("OpenCode réel : reprendre une planification reste en lecture seule", { timeout: 60_000 }, async () => {
+  const f = await fixture([{ tool: "pincode_finish", args: { message: "Plan terminé.", status: "completed" } }]);
+  try {
+    f.session.activeTask = { id: "interrupted-plan", kind: "plan", objective: "Préparer une modification", startedAt: new Date().toISOString(), decisions: [], remaining: ["Modifier le fichier", "Tester"], changedFiles: [], checks: [] };
+    const result = await runAgent(f.client, f.session, "Continue", f.directory, "autonomous", { activity() {}, confirm: async () => false }, undefined, { save: false, resume: true });
+    assert.equal(result.status, "completed"); assert.equal(result.taskId, "interrupted-plan");
+    assert.ok(f.session.savedPlan);
+    assert.match(f.received[0]!.instructions, /PLANIFICATION UNIQUEMENT/);
+    assert.ok(f.received[0]!.tools.every((tool: any) => tool.function.name !== "pincode_write_file"));
   } finally { await f.close(); }
 });

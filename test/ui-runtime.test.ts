@@ -133,3 +133,65 @@ test("Entrée exécute la commande sélectionnée dans la palette", async () => 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+
+test("annuler une commande réseau restitue le brouillon de la palette et ignore une réponse tardive", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pincode-ui-network-"));
+  const storage = createSessionStore(directory); await storage.resetSession("network-project");
+  const stdin = new TerminalInput(); const stdout = new TerminalOutput(); let frame = "";
+  stdout.on("data", (chunk: Buffer) => { if (chunk.length > 20) frame = cleanTerminalText(chunk.toString()); });
+  let requestSignal: AbortSignal | undefined;
+  let deliver!: (value: { remainingPercent: number; resetAt: null }) => void;
+  const client = { models: async () => [], usage: (signal?: AbortSignal) => { requestSignal = signal; return new Promise((resolve) => { deliver = resolve; }); } } as unknown as PinAiClient;
+  const instance = render(React.createElement(App, { client, workspace: "network-project", initialMode: "workspace", storage }), { stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream, stderr: stdout as unknown as NodeJS.WriteStream, exitOnCtrlC: false, patchConsole: false, debug: true });
+  try {
+    await waitFor(() => frame.includes("Que souhaitez-vous construire"));
+    stdin.write("Ma demande importante"); await delay(120); stdin.write("\u0010");
+    await waitFor(() => frame.includes("Choisir le modèle"));
+    stdin.write("usage"); await delay(120); stdin.write("\r");
+    await waitFor(() => Boolean(requestSignal));
+    stdin.write("\u001b"); await waitFor(() => frame.includes("Commande annulée") && frame.includes("Ma demande importante"));
+    assert.equal(requestSignal?.aborted, true);
+    await waitFor(() => !frame.includes("PinCode travaille"));
+    await delay(120);
+    assert.equal((await storage.loadSession("network-project")).draft, "Ma demande importante");
+    deliver({ remainingPercent: 12, resetAt: null }); await delay(100);
+    assert.doesNotMatch(frame, /12%/);
+    stdin.write("\u0015"); await delay(80); stdin.write("/status"); await delay(120); stdin.write("\r");
+    await waitFor(() => frame.includes("Projet : network-project"));
+  } finally {
+    instance.unmount(); instance.cleanup(); stdin.destroy(); stdout.destroy();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("le terminal retrouve le bilan enregistré et n'exécute un plan qu'après /build autorisé", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pincode-ui-build-"));
+  const storage = createSessionStore(directory); const session = await storage.resetSession("build-project");
+  session.assistantId = "test";
+  session.savedPlan = { task: { id: "prepared-plan", kind: "plan", objective: "Créer le module", startedAt: "2026-10-02", decisions: [], remaining: ["Créer le module", "Tester"], changedFiles: [], checks: [] }, status: "completed", message: "Plan validé", finishedAt: "2026-10-02" };
+  session.lastTask = { task: { id: "last-work", objective: "Corriger le test", startedAt: "2026-10-02", decisions: [], remaining: [], changedFiles: ["test.ts"], checks: ["OK : npm test"] }, status: "completed", message: "Correction testée et conservée", finishedAt: "2026-10-02" };
+  await storage.saveSession(session);
+  const stdin = new TerminalInput(); const stdout = new TerminalOutput(); let frame = ""; let calls = 0;
+  stdout.on("data", (chunk: Buffer) => { if (chunk.length > 20) frame = cleanTerminalText(chunk.toString()); });
+  const client = { models: async () => [] } as unknown as PinAiClient;
+  const agent: typeof import("../src/opencode/agent.js").runAgent = async (_client, current, prompt, _workspace, mode, _hooks, _signal, options) => {
+    assert.equal(options?.build, true); assert.equal(mode, "workspace"); assert.match(prompt, /Exécute le plan/);
+    assert.equal(current.savedPlan?.task.id, "prepared-plan"); calls++;
+    return { message: "Exécution demandée", status: "completed", remainingPercent: null, taskId: "built-task", verification: [] };
+  };
+  const instance = render(React.createElement(App, { client, workspace: "build-project", initialMode: "read-only", storage, agent }), { stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream, stderr: stdout as unknown as NodeJS.WriteStream, exitOnCtrlC: false, patchConsole: false, debug: true });
+  const send = async (value: string) => { stdin.write(value); await delay(120); stdin.write("\r"); };
+  try {
+    await waitFor(() => frame.includes("Plan prêt"));
+    await send("/task"); await waitFor(() => frame.includes("OK : npm test"));
+    stdin.write("\u001b[5~"); await waitFor(() => frame.includes("Correction testée et conservée"));
+    await send("/build"); await waitFor(() => frame.includes("read-only interdit")); assert.equal(calls, 0);
+    stdin.write("\u0015"); await delay(100);
+    await send("/mode workspace"); await waitFor(() => frame.includes("Mode : workspace"));
+    await send("/build"); await waitFor(() => calls === 1 && frame.includes("Exécution demandée"));
+  } finally {
+    instance.unmount(); instance.cleanup(); stdin.destroy(); stdout.destroy();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

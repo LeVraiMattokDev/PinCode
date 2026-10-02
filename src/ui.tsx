@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Box, Text, useApp, useInput, useStdout } from "ink";
 import type { PinAiClient, PinAiModel } from "./client.js";
 import { runAgent } from "./opencode/agent.js";
-import { taskDetails, type AgentProgress } from "./opencode/progress.js";
+import { taskDetails, taskReportDetails, type AgentProgress } from "./opencode/progress.js";
+import { withAbort } from "./deadline.js";
 import { VERSION } from "./version.js";
 import { basename } from "node:path";
 import { commandCompletions, commandHelp, completionDescription, effortLabels, effortSelection, modelSelection, modelsText } from "./commands.js";
@@ -51,7 +52,7 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
   const columns = Math.max(12, size.columns - 4);
   const inputRows = useMemo(() => editorRows(editor, columns - 4), [editor, columns]);
   const conversation = useMemo(() => transcriptRows(lines, columns), [lines, columns]);
-  const visibleTask = progress?.task ?? session?.activeTask;
+  const visibleTask = progress?.task ?? session?.activeTask ?? session?.savedPlan?.task ?? session?.lastTask?.task;
   const taskPanel = Boolean(visibleTask && size.rows >= 24);
   const pageHeight = Math.max(3, size.rows - (busy ? 1 : Math.min(inputRows.rows.length, 5)) - 12 - (busy ? 1 : 0) - (taskPanel ? 2 : 0) - (!busy && visibleCompletions.length ? visibleCompletions.length + 3 : 0));
   const page = pageRows(conversation, scrollOffset, pageHeight);
@@ -96,7 +97,7 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
     if (!changed) return;
     setCompletionIndex(0);
     const current = sessionRef.current;
-    if (current) current.draft = next.value;
+    if (current) current.draft = paletteDraft.current ?? next.value;
     clearDraftTimer();
     if (autosave && current && !busyRef.current) draftTimer.current = setTimeout(() => {
       draftTimer.current = null;
@@ -129,9 +130,10 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
   }, [busy]);
   useEffect(() => {
     let mounted = true;
-    void client.models().then((models) => { if (mounted) setModelsCache(models); })
+    const abort = new AbortController();
+    void client.models(abort.signal).then((models) => { if (mounted) setModelsCache(models); })
       .catch((error) => { if (mounted) append("error", errorText(error)); });
-    return () => { mounted = false; };
+    return () => { mounted = false; abort.abort(new Error("Interface fermée.")); };
   }, [client, append]);
 
   const confirm = useCallback((question: string) => new Promise<boolean>((resolve) => {
@@ -201,20 +203,29 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
   async function submit(value: string) {
     const prompt = value.trim();
     if (!prompt || busyRef.current) return;
-    if (prompt === "/quit" || prompt === "/exit") { await quit(); return; }
+    setScrollOffset(0);
+    if (prompt === "/quit" || prompt === "/exit") { if (paletteDraft.current !== null) changeEditor(editorState(paletteDraft.current), false); await quit(); return; }
     let current = sessionRef.current;
     if (!current && prompt !== "/new") { append("status", "La session n'est pas disponible. Utilisez /new pour commencer."); return; }
     const planning = prompt.startsWith("/plan ");
     const continuing = prompt === "/continue" || prompt.startsWith("/continue ");
-    const agentPrompt = !prompt.startsWith("/") || planning || continuing;
+    const building = prompt === "/build" || prompt.startsWith("/build ");
+    const agentPrompt = !prompt.startsWith("/") || planning || continuing || building;
+    if (building && current?.activeTask?.kind === "plan") { append("status", "Le plan est encore en préparation. Utilisez /continue pour le terminer avant /build."); return; }
+    if (building && !current?.savedPlan) { append("status", "Aucun plan prêt. Utilisez /plan <demande> pour en préparer un."); return; }
+    if (building && mode === "read-only") { append("status", "Le mode read-only interdit l'exécution du plan. Choisissez /mode workspace, puis /build."); return; }
     if (continuing && !current?.activeTask) { append("status", "Aucune tâche interrompue à reprendre. Consultez /task ou envoyez une nouvelle demande."); return; }
     if (agentPrompt && !current?.assistantId) {
       pendingPrompt.current = value;
       append("status", "Choisissez votre modèle avec /model <nom ou numéro>. Votre demande est conservée dans la saisie."); return;
     }
+    const returnDraft = paletteDraft.current;
     clearDraftTimer(); setBusy(true); setScrollOffset(0); paletteDraft.current = null;
+    const abort = new AbortController(); controller.current = abort;
+    const invoke = <T,>(operation: Promise<T>) => withAbort(operation, abort.signal);
     if (current) current.promptHistory = rememberPrompt(current.promptHistory ?? promptHistory(current.messages), value);
     changeEditor(editorState(), false);
+    if (!agentPrompt && current && returnDraft !== null) current.draft = returnDraft;
     try {
       if (prompt === "/new") {
         if (current) await persist(current);
@@ -226,9 +237,12 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
       if (prompt === "/clear") { clearTerminal(); setLines([]); return; }
       if (prompt === "/history") { setLines([...messagesToLines(current.messages), ...taskStatusLines(current)]); return; }
       if (prompt === "/help" || prompt === "/commands") { append("assistant", commandHelp); return; }
+      if (prompt === "/plan") {
+        append("status", current.activeTask?.kind === "plan" ? `${taskDetails(current.activeTask)}\n\n/continue pour terminer la préparation.`
+          : current.savedPlan ? `${taskReportDetails(current.savedPlan)}\n\n/build pour exécuter ce plan avec les permissions actuelles.` : "Aucun plan prêt. Utilisez /plan <demande>."); return;
+      }
       if (prompt === "/task") {
-        const task = current.activeTask ?? progress?.task;
-        append("status", task ? taskDetails(task) : "Aucune tâche enregistrée dans cette session."); return;
+        append("status", current.activeTask ? taskDetails(current.activeTask) : current.lastTask ? taskReportDetails(current.lastTask) : progress ? taskDetails(progress.task) : "Aucune tâche enregistrée dans cette session."); return;
       }
       if (prompt === "/status") {
         append("status", `Projet : ${workspace}\nSession : ${sessionTitle(current)} · ${current.id.slice(0, 8)}\nModèle : ${current.assistantName ?? "À sélectionner avec /model"}\nEffort : ${effortLabels[current.effort ?? "medium"]}\nMode : ${mode}${current.activeTask ? `\nTâche en cours : ${current.activeTask.objective}` : ""}`); return;
@@ -250,7 +264,7 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
       }
       if (prompt === "/diff") {
         setActivity("Lecture des changements Git");
-        const result = await runProcess("git", ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", ".", ...gitSecretExclusions], { cwd: workspace, timeoutMs: 15_000 });
+        const result = await runProcess("git", ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", ".", ...gitSecretExclusions], { cwd: workspace, timeoutMs: 15_000, signal: abort.signal });
         append(result.code === 0 ? "assistant" : "error", result.code === 0 ? result.stdout ? `\`\`\`diff\n${result.stdout}\n\`\`\`` : "Aucune modification suivie par Git." : result.stderr); return;
       }
       if (/^\/(?:changes|undo)(?:\s|$)/.test(prompt)) {
@@ -267,17 +281,17 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
         return;
       }
       if (prompt === "/usage") {
-        setActivity("Lecture de l'utilisation"); const usage = await client.usage(); setRemainingPercent(usage.remainingPercent);
+        setActivity("Lecture de l'utilisation"); const usage = await invoke(client.usage(abort.signal)); setRemainingPercent(usage.remainingPercent);
         append("status", `Utilisation restante : ${usage.remainingPercent === null ? "indisponible" : `${usage.remainingPercent}%`}${usage.resetAt ? `\nProchaine remise à zéro : ${usage.resetAt}` : ""}`); return;
       }
       if (prompt === "/mcp") {
-        setActivity("Lecture des outils MCP"); append("assistant", onMcp ? await onMcp() : "Aucun accès MCP configuré dans cette interface."); return;
+        setActivity("Lecture des outils MCP"); append("assistant", onMcp ? await invoke(onMcp()) : "Aucun accès MCP configuré dans cette interface."); return;
       }
       if (prompt === "/whoami") {
-        setActivity("Lecture du compte PinAI"); const profile = await client.profile(); append("status", `Connecté : ${profile.name || profile.email} <${profile.email}>`); return;
+        setActivity("Lecture du compte PinAI"); const profile = await invoke(client.profile(abort.signal)); append("status", `Connecté : ${profile.name || profile.email} <${profile.email}>`); return;
       }
       if (prompt === "/model" || prompt.startsWith("/model ")) {
-        setActivity("Chargement des modèles disponibles"); const models = await client.models(); setModelsCache(models);
+        setActivity("Chargement des modèles disponibles"); const models = await invoke(client.models(abort.signal)); setModelsCache(models);
         if (!models.length) throw new Error("Aucun modèle n'est actuellement disponible avec votre forfait.");
         const query = prompt.slice(6).trim();
         if (!query) append("assistant", modelsText(models, current.assistantId ?? null));
@@ -304,26 +318,30 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
       }
       if (!agentPrompt) throw new Error("Commande inconnue ou incomplète. Consultez /help.");
       current = await persist(current);
-      const abort = new AbortController(); controller.current = abort;
+      abort.signal.throwIfAborted();
       setProgress(null); setActivity("PinCode analyse la demande"); append("user", prompt);
-      const instruction = planning ? `Prépare un plan pour cette demande, sans modifier de fichier ni exécuter de commande de modification : ${prompt.slice(6)}`
+      const instruction = planning ? prompt.slice(6).trim()
+        : building ? `Exécute le plan préparé, actualise ses étapes et vérifie les changements.${prompt.slice(6).trim() ? ` Instruction supplémentaire : ${prompt.slice(6).trim()}` : ""}`
         : continuing ? `Reprends la tâche interrompue à partir de son état enregistré, vérifie ce qui reste et conserve le travail existant.${prompt.slice(9).trim() ? ` Nouvelle instruction : ${prompt.slice(9).trim()}` : ""}` : prompt;
-      const result = await agent(client, current, instruction, workspace, planning ? "read-only" : mode, {
+      const result = await agent(client, current, instruction, workspace, planning || continuing && current.activeTask?.kind === "plan" ? "read-only" : mode, {
         confirm, activity: setActivity,
         progress: (next) => { setProgress(next); setRemainingPercent(next.remainingPercent); },
         message: (text) => append("assistant", text),
         event: (text) => append(/^Action|^Outil/.test(text) ? "action" : "status", text),
-      }, abort.signal, { resume: continuing });
+      }, abort.signal, { resume: continuing, planning, build: building });
       append("assistant", result.message); setRemainingPercent(result.remainingPercent);
       const labels: Record<string, string> = { completed: "Terminé", warning: "À vérifier", blocked: "Bloqué" };
+      if (current.savedPlan?.task.id === result.taskId && result.status === "completed") append("status", "Plan enregistré. /plan pour le revoir ; /build pour le réaliser explicitement.");
       if (result.status) append("status", `${labels[result.status] ?? result.status}${result.taskId ? ` · tâche ${result.taskId}` : ""}${result.verification?.length ? `\n${result.verification.join("\n")}` : ""}`);
     } catch (error) {
-      if (controller.current?.signal.aborted) append("status", "Travail arrêté et conservé. /continue reprend la tâche ; /task montre le plan et /changes les modifications.");
+      if (abort.signal.aborted) append("status", agentPrompt ? "Travail arrêté et conservé. /continue reprend la tâche ; /task montre le plan et /changes les modifications." : "Commande annulée. Vous pouvez continuer à utiliser PinCode.");
       else if (error instanceof SessionConflictError && current) { await persist(current).catch((failure) => append("error", errorText(failure))); append("status", "La tâche a été interrompue pour conserver les versions de chaque fenêtre."); }
       else append("error", errorText(error));
     } finally {
       answerConfirmation(false); setBusy(false); controller.current = null; setActivity("");
-      const next = sessionRef.current; if (next) setSession({ ...next });
+      const next = sessionRef.current;
+      if (!agentPrompt && returnDraft !== null && next === current && !editorRef.current.value) changeEditor(editorState(returnDraft), false);
+      if (next) setSession({ ...next });
       // Commands also persist cleared input and recall history, including restored drafts.
       if (next && !agentPrompt) void persist(next).catch((error) => append("error", errorText(error)));
     }
@@ -346,7 +364,7 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
       <Text dimColor>{page.total ? `${page.start + 1}–${page.end}/${page.total} lignes · ` : ""}Page↑/Page↓ parcourir{page.offset ? " · Ctrl+Fin revenir au présent" : ""}</Text>
       {taskPanel && visibleTask ? <Box flexDirection="column">
         <Text wrap="truncate-end" color="cyan">{progress ? `${progress.actions} actions · ${progress.requests}/${progress.maxRequests} appels modèle · ` : ""}{visibleTask.changedFiles.length} fichiers · {visibleTask.checks.filter((check) => check.startsWith("OK :")).length} commandes réussies{visibleTask.checks.some((check) => check.startsWith("ÉCHEC :")) ? " · échec à corriger" : ""}</Text>
-        <Text dimColor wrap="truncate-end">{visibleTask.remaining.length ? `À suivre : ${singleLine(visibleTask.remaining[0]!)}` : busy ? "Plan et vérifications en cours · /task pour les détails" : session?.activeTask ? "Tâche à reprendre : /continue · détails : /task" : "Détails : /task · modifications : /changes"}</Text>
+        <Text dimColor wrap="truncate-end">{session?.savedPlan && !session.activeTask ? "Plan prêt · /plan pour consulter · /build pour réaliser" : visibleTask.remaining.length ? `À suivre : ${singleLine(visibleTask.remaining[0]!)}` : busy ? "Plan et vérifications en cours · /task pour les détails" : session?.activeTask ? "Tâche à reprendre : /continue · détails : /task" : "Détails : /task · modifications : /changes"}</Text>
       </Box> : null}
       {confirmation ? <Box borderStyle="round" borderColor="yellow" paddingX={1}><Text>Autoriser l'action décrite ci-dessus ? <Text bold>[o/N]</Text></Text></Box> : (
         <>
@@ -381,7 +399,7 @@ function singleLine(text: string) { return cleanTerminalText(text).replace(/\s+/
 function errorText(error: unknown) { return error instanceof Error ? error.message : "Une erreur est survenue."; }
 function taskStatusLines(session: Session): TranscriptLine[] {
   const task = session.activeTask;
-  return task ? [{ kind: "status", text: `Tâche à poursuivre ou vérifier : ${task.objective}${task.remaining.length ? `\nReste à faire : ${task.remaining.join(" ; ")}` : ""}${task.checks.length ? `\n${task.checks.join("\n")}` : task.changedFiles.length ? "\nDes fichiers ont été modifiés sans vérification enregistrée." : ""}` }] : [];
+  return task ? [{ kind: "status", text: `Tâche à poursuivre ou vérifier : ${task.objective}${task.remaining.length ? `\nReste à faire : ${task.remaining.join(" ; ")}` : ""}${task.checks.length ? `\n${task.checks.join("\n")}` : task.changedFiles.length ? "\nDes fichiers ont été modifiés sans vérification enregistrée." : ""}` }] : session.savedPlan ? [{ kind: "status", text: "Plan prêt à réaliser : /plan pour consulter, /build pour exécuter." }] : session.lastTask ? [{ kind: "status", text: "Dernière tâche conservée : /task pour revoir le résultat et les vérifications." }] : [];
 }
 function formatDuration(milliseconds: number) {
   const seconds = Math.floor(milliseconds / 1000);

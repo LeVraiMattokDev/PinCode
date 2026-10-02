@@ -2,6 +2,22 @@
 
 PinCode est l’agent de programmation de PinAI dans le terminal. Il inspecte un projet, propose ou applique des modifications, lance les vérifications utiles et utilise le même compte ainsi que la même limite d’utilisation que l’application PinAI.
 
+## Version 0.10 : préparer, réaliser et retrouver le résultat
+
+`/plan <demande>` inspecte le projet en lecture seule et enregistre les décisions ainsi que les étapes proposées. `/plan` permet de les revoir après fermeture ou reprise de la session. `/build [instruction]` lance explicitement leur réalisation avec le modèle choisi et les permissions actuelles ; en mode `read-only`, il faut d'abord choisir `/mode workspace`. Une préparation interrompue se poursuit avec `/continue` et reste en lecture seule. Un plan n'est jamais exécuté automatiquement.
+
+`/task` retrouve maintenant le dernier bilan après redémarrage : résultat, état, fichiers et vérifications. Une tâche interrompue ou échouée conserve aussi son bilan et reste disponible avec `/continue`. Les anciennes sessions restent lisibles ; un fichier de session endommagé est conservé et `/new` crée une nouvelle session avec une copie de récupération.
+
+Échap ou Ctrl+C annule aussi le chargement des modèles, du compte, du quota et du diff Git. La palette conserve le brouillon pendant les commandes de consultation et le restitue à leur fin, même après annulation. Une réponse réseau tardive ne remplace plus cet état. Les réponses trop volumineuses sont interrompues pendant leur lecture ; une erreur HTML d'un proxy reste un diagnostic HTTP compréhensible, sans rejouer la génération.
+
+Pour construire et tester une version portable dans son propre dossier, notamment lorsqu'une autre version est ouverte :
+
+```bash
+npm run package:portable -- --versioned
+npm run check:portable -- --versioned
+# Exemple Linux : release/pincode-linux-x64-0.10.0/pincode
+```
+
 ## Version 0.9 : suivi et reprise du travail
 
 - Un panneau affiche l'étape suivante, les actions, les appels au modèle, les fichiers modifiés et les commandes réussies. Le quota est actualisé après chaque réponse.
@@ -192,7 +208,8 @@ Si un fournisseur interrompt une réponse, PinCode conserve le travail déjà ef
 - `/model` : charger les modèles disponibles avec votre forfait ;
 - `/model 2` ou `/model Rabbit Fast` : choisir un modèle ;
 - Un modèle explicite est requis avant la première demande ; ce choix est conservé avec les nouvelles sessions. Le mode automatique des modèles a été retiré.
-- `/plan <demande>` : inspecter et préparer un plan en lecture seule ;
+- `/plan <demande>` : inspecter et préparer un plan en lecture seule ; `/plan` pour le revoir ;
+- `/build [instruction]` : réaliser explicitement le plan enregistré avec les permissions actives ;
 - `/task` : consulter le plan, les fichiers et les vérifications ;
 - `/continue [instruction]` : reprendre la tâche interrompue avec ses sauvegardes ;
 - `/diff` : voir les changements des fichiers suivis par Git ;

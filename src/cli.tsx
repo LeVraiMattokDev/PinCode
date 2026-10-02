@@ -121,7 +121,7 @@ function valueAfter(args: string[], key: string) {
 }
 
 function help() {
-  process.stdout.write(`Version ${VERSION}\nNouveau : pincode doctor, update, --version, mcp, privacy on|off\nExécution sans interface :\n  pincode exec --model "Rabbit 1" [--mode read-only|workspace|autonomous] [--max-steps 40] [--json] -- "Consigne"\nLes confirmations sont refusées en mode non interactif ; aucune permission implicite.\nSessions : /sessions, /resume, /rename, /history, /task, /continue, /changes, /undo, /usage, /mcp\n\n`);
+  process.stdout.write(`Version ${VERSION}\nNouveau : pincode doctor, update, --version, mcp, privacy on|off\nExécution sans interface :\n  pincode exec --model "Rabbit 1" [--mode read-only|workspace|autonomous] [--max-steps 40] [--json] -- "Consigne"\nLes confirmations sont refusées en mode non interactif ; aucune permission implicite.\nSessions : /sessions, /resume, /rename, /history, /task, /plan, /build, /continue, /changes, /undo, /usage, /mcp\n\n`);
   process.stdout.write(`PinCode — l'agent de programmation PinAI\n\nUtilisation :\n  pincode login [--url https://ai.pinstudio.ch] [--api-key pinai_…]\n  pincode [--cwd chemin] [--mode workspace]\n  pincode models\n  pincode whoami\n  pincode logout\n  pincode uninstall [--purge]\n\nDans PinCode : /model, /effort, /mode, /whoami, /status, /new, /clear, /help, /quit\nAppuyez sur Tab pour compléter une commande.\nModes : read-only, workspace, autonomous\n`);
 }
 

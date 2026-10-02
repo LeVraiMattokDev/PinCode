@@ -6,9 +6,11 @@ import type { AgentMessage, ResponseEffort } from "./client.js";
 import { withFileLock } from "./file-lock.js";
 
 export type TaskState = {
-  id: string; objective: string; startedAt: string;
+  id: string; objective: string; startedAt: string; kind?: "plan" | "work";
   decisions: string[]; remaining: string[]; changedFiles: string[]; checks: string[];
 };
+
+export type TaskReport = { task: TaskState; status: "completed" | "warning" | "blocked" | "cancelled" | "failed"; message: string; finishedAt: string };
 
 export type Session = {
   id: string;
@@ -24,6 +26,8 @@ export type Session = {
   draft?: string;
   promptHistory?: string[];
   activeTask?: TaskState;
+  lastTask?: TaskReport;
+  savedPlan?: TaskReport;
   lastTaskId?: string;
   opencodeSessionId?: string;
 };
@@ -45,12 +49,31 @@ function newSession(workspace: string): Session {
   return { id: randomUUID(), workspace, createdAt: now, updatedAt: now, messages: [], revision: 0 };
 }
 
+function validTask(value: unknown): value is TaskState {
+  if (!value || typeof value !== "object") return false;
+  const task = value as TaskState;
+  return typeof task.id === "string" && /^[a-zA-Z0-9_-]+$/.test(task.id)
+    && typeof task.objective === "string" && typeof task.startedAt === "string"
+    && (task.kind === undefined || task.kind === "plan" || task.kind === "work")
+    && [task.decisions, task.remaining, task.changedFiles, task.checks].every((items) => Array.isArray(items) && items.every((item) => typeof item === "string"));
+}
+
+function validReport(value: unknown): value is TaskReport {
+  if (!value || typeof value !== "object") return false;
+  const report = value as TaskReport;
+  return validTask(report.task) && ["completed", "warning", "blocked", "cancelled", "failed"].includes(report.status)
+    && typeof report.message === "string" && typeof report.finishedAt === "string";
+}
+
 function validateSession(value: unknown, workspace: string): value is Session {
   if (!value || typeof value !== "object") return false;
   const parsed = value as Session;
   return parsed.workspace === workspace && typeof parsed.id === "string" && /^[a-zA-Z0-9_-]+$/.test(parsed.id)
     && typeof parsed.createdAt === "string" && typeof parsed.updatedAt === "string"
     && (parsed.revision === undefined || (Number.isSafeInteger(parsed.revision) && parsed.revision >= 0))
+    && (parsed.activeTask === undefined || validTask(parsed.activeTask))
+    && (parsed.lastTask === undefined || validReport(parsed.lastTask))
+    && (parsed.savedPlan === undefined || validReport(parsed.savedPlan) && parsed.savedPlan.task.kind === "plan" && parsed.savedPlan.status === "completed")
     && Array.isArray(parsed.messages) && parsed.messages.every((message) => message
       && ["user", "assistant"].includes(message.role) && typeof message.content === "string");
 }

@@ -111,3 +111,20 @@ test("le verrou sérialise les actions et se libère même après une erreur", a
     assert.equal(await withFileLock(dead, async () => "recovered"), "recovered");
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+
+test("un bilan endommagé est conservé et ne fait pas planter le rendu d'une session", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pincode-session-report-"));
+  try {
+    const key = createHash("sha256").update("project").digest("hex").slice(0, 20);
+    const file = join(directory, `${key}.json`);
+    const broken = JSON.stringify({ id: "old", workspace: "project", createdAt: "date", updatedAt: "date", messages: [], lastTask: { task: { remaining: null }, status: "completed" } });
+    await writeFile(file, broken);
+    const store = createSessionStore(directory);
+    await assert.rejects(store.loadSession("project"), /Session invalide/);
+    assert.equal(await readFile(file, "utf8"), broken);
+    await store.resetSession("project");
+    const backup = (await readdir(directory)).find((name) => name.includes(".unreadable."));
+    assert.ok(backup); assert.equal(await readFile(join(directory, backup), "utf8"), broken);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

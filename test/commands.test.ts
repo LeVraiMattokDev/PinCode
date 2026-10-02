@@ -62,3 +62,9 @@ test("les commandes exposent le suivi et la reprise de tâche", () => {
   assert.deepEqual(commandCompletions("/cont"), ["/continue"]);
   assert.deepEqual(commandCompletions("/ta"), ["/task"]);
 });
+
+
+test("la palette donne accès à la réalisation explicite d'un plan", () => {
+  assert.deepEqual(commandCompletions("/bu"), ["/build"]);
+  assert.equal(completionDescription("/build"), "Exécuter le plan préparé");
+});

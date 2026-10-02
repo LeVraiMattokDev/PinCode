@@ -8,7 +8,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const platform = { win32: "windows", darwin: "macos", linux: "linux" }[process.platform];
 if (!platform) throw new Error(`Plateforme non prise en charge : ${process.platform}`);
 
-const destination = join(root, "release", `pincode-${platform}-${process.arch}`);
+const packageJson = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+const destination = join(root, "release", `pincode-${platform}-${process.arch}${process.argv.includes("--versioned") ? `-${packageJson.version}` : ""}`);
 await rm(destination, { recursive: true, force: true });
 await mkdir(join(destination, "runtime"), { recursive: true });
 await mkdir(join(destination, "node_modules", "keytar"), { recursive: true });
@@ -39,7 +40,6 @@ await chmod(join(engineRoot, "bin", "opencode.exe"), 0o755);
 await writeFile(join(engineRoot, "package.json"), JSON.stringify({ name: "opencode-ai", version: upstream.version, bin: { opencode: "./bin/opencode.exe" }, license: "MIT" }));
 await copyFile(join(root, "third_party/opencode/LICENSE"), join(engineRoot, "LICENSE"));
 
-const packageJson = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 await writeFile(join(destination, "VERSION"), `${packageJson.version}\n`);
 await writeFile(join(destination, "package.json"), `${JSON.stringify({ private: true, type: "module" })}\n`);
 await writeFile(join(destination, ".pincode-portable.json"), `${JSON.stringify({ product: "PinCode", version: packageJson.version })}\n`);
