@@ -15,15 +15,17 @@ import { executeTool, type ToolContext } from "../tools.js";
 import { projectInstructions } from "../workspace.js";
 import { startBridge } from "./bridge.js";
 import { engineConfig } from "./config.js";
+import type { AgentProgress } from "./progress.js";
 import { EngineHttpError, startEngine } from "./runtime.js";
 
 type Finish = { message: string; status: "completed" | "warning" | "blocked" };
 type EngineMessage = { info: { error?: { name?: string; data?: { message?: string } }; finish?: string }; parts: { type: string; text?: string }[] };
-export type AgentOptions = { maxSteps?: number; depth?: number; save?: boolean; engineDirectory?: string };
+export type AgentOptions = { maxSteps?: number; depth?: number; save?: boolean; engineDirectory?: string; resume?: boolean };
+export type NativeAgentHooks = AgentHooks & { progress?: (progress: AgentProgress) => void; message?: (text: string) => void };
 
 /** The production agent is OpenCode. Existing PinCode sessions and guarded tools remain the boundary. */
 export async function runAgent(client: PinAiClient, session: Session, prompt: string, workspace: string,
-  mode: PermissionMode, hooks: AgentHooks, userSignal?: AbortSignal, options: AgentOptions = {}) {
+  mode: PermissionMode, hooks: NativeAgentHooks, userSignal?: AbortSignal, options: AgentOptions = {}) {
   if (!session.assistantId) throw new Error("Choisissez un modèle avec /model avant de commencer.");
   if (!/^[a-zA-Z0-9_-]+$/.test(session.id)) throw new Error("Identifiant de session invalide.");
   const stop = new AbortController();
@@ -31,13 +33,17 @@ export async function runAgent(client: PinAiClient, session: Session, prompt: st
   const models = await withAbort(client.models(), deadline(signal, 30_000));
   if (!models.some((model) => model.id === session.assistantId)) throw new Error("Ce modèle n'est plus disponible avec votre forfait. Choisissez-en un autre avec /model.");
   const maxSteps = Math.max(1, Math.min(100, options.maxSteps ?? 100));
-  const previous = session.activeTask && /^(continue|reprends|reprendre)\b/i.test(prompt.trim()) ? session.activeTask : undefined;
-  const taskId = randomUUID();
+  if (options.resume && !session.activeTask) throw new Error("Aucune tâche à reprendre dans cette session.");
+  const previous = session.activeTask && (options.resume || /^(continue|reprends|reprendre)\b/i.test(prompt.trim())) ? session.activeTask : undefined;
+  const taskId = previous?.id ?? randomUUID();
   const started = Date.now();
-  const task: TaskState = { id: taskId, objective: previous ? `${previous.objective}\nNouvelle instruction : ${prompt}` : prompt,
-    startedAt: new Date().toISOString(), decisions: [...previous?.decisions ?? []], remaining: [...previous?.remaining ?? []],
+  const task: TaskState = { id: taskId, objective: previous?.objective ?? prompt,
+    startedAt: previous?.startedAt ?? new Date().toISOString(), decisions: [...previous?.decisions ?? []], remaining: [...previous?.remaining ?? []],
     changedFiles: [...previous?.changedFiles ?? []], checks: [...previous?.checks ?? []] };
   session.activeTask = task; session.lastTaskId = taskId;
+  let requests = 0; let actions = 0; let quota: number | null = null;
+  const report = () => hooks.progress?.({ task: structuredClone(task), requests, actions, maxRequests: maxSteps, remainingPercent: quota });
+  report();
   const persist = () => options.save === false ? Promise.resolve() : saveSession(session);
   const telemetry = (event: Parameters<PinAiClient["telemetry"]>[0]) => client.telemetry({ ...event, task_id: taskId, session_id: session.id,
     assistant_id: session.assistantId, duration_ms: Date.now() - started });
@@ -59,7 +65,7 @@ export async function runAgent(client: PinAiClient, session: Session, prompt: st
   };
   const externalTools = new McpTools(context);
   const guard = new ProgressGuard();
-  const state: { finish?: Finish; providerError?: Error; blocked?: string; quota: number | null; delegated: number } = { quota: null, delegated: 0 };
+  const state: { finish?: Finish; providerError?: Error; blocked?: string; delegated: number } = { delegated: 0 };
   const recordCheck = (command: unknown, failed: boolean, detail: string) => {
     const name = String(command).slice(0, 400);
     const check = `${failed ? "ÉCHEC" : "OK"} : ${name} (${detail})`;
@@ -70,7 +76,10 @@ export async function runAgent(client: PinAiClient, session: Session, prompt: st
     signal.throwIfAborted();
     if (state.finish) throw new Error("La tâche est terminée. Aucun outil supplémentaire n'est autorisé.");
     const startedChanges = task.changedFiles.join("\n");
-    hooks.activity(`Action : ${name}`); hooks.event?.(`Action : ${name}`);
+    actions++;
+    const target = [args.path, args.command, args.query, args.pattern].find((value) => typeof value === "string");
+    const description = `Action : ${name}${target ? ` · ${String(target).slice(0, 160)}` : ""}`;
+    hooks.activity(description); hooks.event?.(description); report();
     session.messages.push({ role: "assistant", content: JSON.stringify({ type: "tool", tool: name, arguments: args }) });
     let result: string; let failed = false;
     try {
@@ -110,6 +119,7 @@ export async function runAgent(client: PinAiClient, session: Session, prompt: st
     }
     session.messages.push({ role: "user", content: `${failed ? "Échec" : "Résultat"} de l'outil ${name} :\n${result.slice(0, 100_000)}` });
     await persist();
+    report();
     const progress = guard.record(name, args, result, failed, startedChanges !== task.changedFiles.join("\n") || ["edit_file", "write_file", "apply_patch"].includes(name) && !failed);
     if (progress === "stop") {
       state.blocked = "Les actions se répètent sans progrès. Le travail et les vérifications sont conservés.";
@@ -121,7 +131,7 @@ export async function runAgent(client: PinAiClient, session: Session, prompt: st
   let bridge: Awaited<ReturnType<typeof startBridge>> | undefined;
   let engine: Awaited<ReturnType<typeof startEngine>> | undefined;
   let ephemeral: string | undefined;
-  const heartbeat = setInterval(() => { hooks.activity("PinCode poursuit le travail · moteur OpenCode"); void telemetry({ event: "task.heartbeat", task_id: taskId }); }, 30_000);
+  const heartbeat = setInterval(() => { void telemetry({ event: "task.heartbeat", task_id: taskId }); }, 30_000);
   heartbeat.unref();
   const finish = async (requested: Finish) => {
     const status = finalAssessment(task, requested.status);
@@ -130,7 +140,7 @@ export async function runAgent(client: PinAiClient, session: Session, prompt: st
     await persist();
     await telemetry({ event: status === "blocked" ? "task.blocked" : "task.completed", task_id: taskId,
       status: status === "blocked" ? "BLOCKED" : status === "warning" ? "WARNING" : "COMPLETED", detail: task.checks.join("\n") || "Aucune commande de vérification exécutée." });
-    return { message: requested.message, remainingPercent: state.quota, status, taskId, verification: task.checks };
+    return { message: requested.message, remainingPercent: quota, status, taskId, verification: task.checks };
   };
   try {
     const instructions = await projectInstructions(workspace);
@@ -139,10 +149,20 @@ export async function runAgent(client: PinAiClient, session: Session, prompt: st
     await persist();
     void telemetry({ event: "task.started", task_id: taskId, task: prompt.slice(0, 10_000) });
     hooks.activity("Démarrage du moteur OpenCode");
-    bridge = await startBridge({ client, readOnly: mode === "read-only", delegated: Boolean(options.depth), maxRequests: maxSteps + 2,
+    bridge = await startBridge({ client, readOnly: mode === "read-only", delegated: Boolean(options.depth), maxRequests: maxSteps,
       context: () => ({ assistantId: session.assistantId!, taskId, sessionId: session.id, effort: session.effort ?? "medium", signal,
-        instructions: `Environnement PinCode avec moteur OpenCode. Utilise les appels d'outils natifs déclarés, pas les anciens objets JSON type/tool.\nInspecte avant de modifier, conserve le travail existant, respecte les permissions. Vérifie les changements avec les commandes pertinentes et preview_changes.\nTermine obligatoirement avec pincode_finish : résumé, vérifications réelles et status completed/warning/blocked. N'annonce pas un succès en cas d'échec ou de vérification impossible.\nMode : ${mode}.\n${taskReminder(task)}\nInstructions du projet :\n${instructions.slice(0, 20_000)}` }),
-      execute, onResponse: (quota) => { state.quota = quota; }, onError: (error) => { state.providerError = error; },
+        instructions: `Environnement PinCode avec moteur OpenCode. Utilise les appels d'outils natifs déclarés, pas les anciens objets JSON type/tool.\nInspecte avant de modifier, conserve le travail existant, respecte les permissions. Pour un travail en plusieurs étapes, utilise pincode_update_plan avec les décisions et le reste à faire, puis actualise ce plan au fil du travail. Tu peux déléguer jusqu’à deux inspections indépendantes en lecture seule avec pincode_delegate. Explique brièvement ce que tu entreprends avant les actions importantes. Vérifie les changements avec les commandes pertinentes et preview_changes.\nTermine obligatoirement avec pincode_finish : résumé, vérifications réelles et status completed/warning/blocked. N'annonce pas un succès en cas d'échec ou de vérification impossible.\nMode : ${mode}.\n${taskReminder(task)}\nInstructions du projet :\n${instructions.slice(0, 20_000)}` }),
+      execute, finalMessage: () => state.finish?.message,
+      onRequest: () => { requests++; hooks.activity("Réponse du modèle en cours"); report(); },
+      onResponse: async (result) => {
+        quota = result.remainingPercent; report();
+        // Only validated, public text accompanying actions is commentary.
+        // Final text is displayed by finish; never expose reasoning fields.
+        if (result.text.trim() && result.toolCalls.length) {
+          session.messages.push({ role: "assistant", content: result.text });
+          await persist(); hooks.message?.(result.text);
+        }
+      }, onError: (error) => { state.providerError = error; },
     });
     if (options.save === false && !options.engineDirectory) ephemeral = await mkdtemp(join(tmpdir(), "pincode-engine-"));
     const directory = options.engineDirectory ?? ephemeral ?? join(configDirectory, "opencode", session.id);

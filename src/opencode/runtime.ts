@@ -67,6 +67,7 @@ export async function startEngine(options: { directory: string; workspace: strin
     const head = Buffer.alloc(2);
     try { await file.read(head, 0, 2, 0); } finally { await file.close(); }
     const prefix = head.toString() === "#!";
+    options.signal?.throwIfAborted();
     proc = spawn(prefix ? process.execPath : executable, [...(prefix ? [executable] : []), "serve", "--hostname=127.0.0.1", "--port=0"], {
       cwd: engineWorkspace, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
       env: engineEnvironment(options.directory, temporary, options.config, password),

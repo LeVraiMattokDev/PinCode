@@ -5,6 +5,8 @@ export const commandHelp = [
   "/model — voir les modèles disponibles",
   "/model <numéro ou nom> — choisir un modèle",
   "/plan <demande> — préparer un plan sans modifier les fichiers",
+  "/continue [instruction] — reprendre le travail interrompu et son plan",
+  "/task — voir le plan, les fichiers et les vérifications",
   "/diff — consulter les changements Git",
   "/sessions [recherche] — retrouver une session par nom ou contenu",
   "/resume <identifiant> — reprendre une session",
@@ -24,12 +26,15 @@ export const commandHelp = [
   "",
   "Entrée : envoyer · Alt/Shift+Entrée ou Ctrl+J : nouvelle ligne",
   "↑↓ : rappels et déplacement · Page↑/Page↓ : parcourir la conversation",
+  "Ctrl+P : commandes · Échap : fermer le menu ou arrêter le travail",
   "Tab : compléter · Coller : insérer le texte sans l'envoyer",
 ].join("\n");
 
-const commands = ["/model ", "/effort ", "/mode ", "/plan ", "/diff", "/sessions", "/resume ", "/rename ", "/history", "/usage", "/changes", "/undo", "/mcp", "/whoami", "/status", "/new", "/clear", "/help", "/quit"];
+const commands = ["/model ", "/effort ", "/mode ", "/plan ", "/continue", "/task", "/diff", "/sessions", "/resume ", "/rename ", "/history", "/usage", "/changes", "/undo", "/mcp", "/whoami", "/status", "/new", "/clear", "/help", "/quit"];
 
 const descriptions: Record<string, string> = {
+  "/continue": "Reprendre la tâche interrompue",
+  "/task": "Voir le plan et les vérifications",
   "/plan": "Préparer un plan en lecture seule",
   "/diff": "Consulter les changements Git",
   "/sessions": "Lister les sessions du projet",

@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { PinAiClient } from "../client.js";
 import { VERSION } from "../version.js";
-import { completion, type NativeContext } from "./provider.js";
+import { completion, nativeResponse, type NativeContext, type NativeResponse } from "./provider.js";
 import { nativeCatalog, parseNativeTool } from "./catalog.js";
 
 async function jsonBody(request: IncomingMessage): Promise<unknown> {
@@ -21,7 +21,8 @@ async function jsonBody(request: IncomingMessage): Promise<unknown> {
 export async function startBridge(options: {
   client: PinAiClient; context: () => NativeContext; readOnly: boolean; delegated?: boolean; maxRequests: number;
   execute: (name: string, args: Record<string, unknown>) => Promise<string>;
-  onResponse: (remaining: number | null) => void; onError: (error: Error) => void;
+  finalMessage?: () => string | undefined; onRequest?: () => void;
+  onResponse: (result: NativeResponse) => void | Promise<void>; onError: (error: Error) => void;
 }) {
   const token = randomBytes(32).toString("hex");
   const abort = new AbortController();
@@ -60,14 +61,24 @@ export async function startBridge(options: {
         return;
       }
       if (request.url !== "/v1/chat/completions") { response.writeHead(404).end(); return; }
+      // OpenCode still needs a final assistant message after the finish tool.
+      // Produce it locally: another paid generation cannot improve a closed task.
+      const finalMessage = options.finalMessage?.();
+      if (finalMessage !== undefined) {
+        const stream = Boolean(body && typeof body === "object" && "stream" in body && body.stream === true);
+        response.writeHead(200, { "Content-Type": stream ? "text/event-stream" : "application/json" });
+        response.end(completion(nativeResponse({ output_text: finalMessage }, 0), `chatcmpl-${randomUUID()}`, stream));
+        return;
+      }
       if (++requests > options.maxRequests) throw new Error("Limite d'étapes atteinte. La tâche et ses changements sont conservés.");
+      options.onRequest?.();
       const disconnected = new AbortController();
       response.once("close", () => { if (!response.writableEnded) disconnected.abort(new Error("Connexion au moteur interrompue.")); });
       const context = options.context();
       const signal = AbortSignal.any([abort.signal, disconnected.signal, ...(context.signal ? [context.signal] : [])]);
       try {
         const { result, stream } = await options.client.completeNative(body, { ...context, signal });
-        options.onResponse(result.remainingPercent);
+        await options.onResponse(result);
         response.writeHead(200, { "Content-Type": stream ? "text/event-stream" : "application/json" });
         response.end(completion(result, `chatcmpl-${randomUUID()}`, stream));
       } catch (error) {

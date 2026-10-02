@@ -85,3 +85,13 @@ test("le Markdown et les diffs ont un style lisible et les contrôles terminaux 
   assert.ok(rows.flatMap((row) => row.spans).some((span) => span.text === "-old" && span.color === "red"));
   assert.equal(cleanTerminalText("safe\u001b[2J\u001b]0;danger\u0007text"), "safetext");
 });
+
+
+test("les erreurs des outils OpenCode ne deviennent pas des consignes dans le rappel", () => {
+  const messages = [
+    { role: "user" as const, content: "Corrige le projet" },
+    { role: "user" as const, content: "Échec de l'outil run_command :\nAccès refusé" },
+  ];
+  assert.deepEqual(promptHistory(messages), ["Corrige le projet"]);
+  assert.equal(messagesToLines(messages)[1]?.kind, "error");
+});

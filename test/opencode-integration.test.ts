@@ -9,7 +9,7 @@ import { PinAiClient } from "../src/client.js";
 import { runAgent } from "../src/opencode/agent.js";
 import type { Session } from "../src/session.js";
 
-type ScriptStep = { tool: string; args: Record<string, unknown> } | { text: string } | { pending: () => void; disconnected: () => void } | { error: string; status: number };
+type ScriptStep = { tool: string; args: Record<string, unknown>; text?: string } | { text: string } | { pending: () => void; disconnected: () => void } | { error: string; status: number };
 
 async function fixture(steps: ScriptStep[]) {
   const directory = await mkdtemp(join(tmpdir(), "pincode native-é-test-"));
@@ -29,7 +29,7 @@ async function fixture(steps: ScriptStep[]) {
       if ("error" in step) { response.writeHead(step.status).end(JSON.stringify({ error: { message: step.error } })); return; }
       if ("tool" in step) {
         assert.ok(body.tools?.some((tool: any) => tool.function.name === step.tool), `Missing tool ${step.tool}: ${JSON.stringify(body.tools?.map((t: any) => t.function.name))}`);
-        response.end(JSON.stringify({ output_text: "", finish_reason: "tool_calls", tool_calls: [{ id: `call_${received.length}`, type: "function", function: { name: step.tool, arguments: JSON.stringify(step.args) } }], usage: { remaining_percent: 80 } }));
+        response.end(JSON.stringify({ output_text: step.text ?? "", finish_reason: "tool_calls", tool_calls: [{ id: `call_${received.length}`, type: "function", function: { name: step.tool, arguments: JSON.stringify(step.args) } }], usage: { remaining_percent: 80 } }));
       } else response.end(JSON.stringify({ output_text: step.text, finish_reason: "stop", usage: { remaining_percent: 80 } }));
     } catch (error) { failures.push(error as Error); response.writeHead(400).end(JSON.stringify({ error: { message: String(error) } })); }
   });
@@ -48,7 +48,6 @@ test("OpenCode réel : lire, corriger, tester et terminer via PinAI et les outil
     { tool: "pincode_run_command", args: { command: "npm test" } },
     { tool: "pincode_preview_changes", args: {} },
     { tool: "pincode_finish", args: { message: "Valeur corrigée, npm test réussi.", status: "completed" } },
-    { text: "Valeur corrigée, npm test réussi." },
   ]);
   try {
     await writeFile(join(f.directory, "value.cjs"), "module.exports = 41;\n");
@@ -60,7 +59,7 @@ test("OpenCode réel : lire, corriger, tester et terminer via PinAI et les outil
     assert.equal(await readFile(join(f.directory, "value.cjs"), "utf8"), "module.exports = 42;\n");
     assert.match(result.verification.join("\n"), /OK : npm test/);
     assert.equal(f.session.activeTask, undefined);
-    assert.equal(f.received.length, 6);
+    assert.equal(f.received.length, 5, "finish ne doit pas consommer un appel modèle supplémentaire");
     assert.ok(f.received[1]!.input.some((message: any) => message.role === "tool" && message.tool_call_id === "call_1"));
     assert.ok(f.received.every((request) => request.session_id === f.session.id && request.pincode_task_id === result.taskId));
     const names = f.received[0]!.tools.map((tool: any) => tool.function.name);
@@ -70,8 +69,8 @@ test("OpenCode réel : lire, corriger, tester et terminer via PinAI et les outil
 
 test("OpenCode réel : reprise persistante et migration de l'ancien historique", { timeout: 90_000 }, async () => {
   const f = await fixture([
-    { tool: "pincode_finish", args: { message: "Première réponse.", status: "completed" } }, { text: "Première réponse." },
-    { tool: "pincode_finish", args: { message: "Conversation reprise.", status: "completed" } }, { text: "Conversation reprise." },
+    { tool: "pincode_finish", args: { message: "Première réponse.", status: "completed" } },
+    { tool: "pincode_finish", args: { message: "Conversation reprise.", status: "completed" } },
   ]);
   try {
     const engineDirectory = join(f.directory, ".engine");
@@ -82,8 +81,8 @@ test("OpenCode réel : reprise persistante et migration de l'ancien historique",
     assert.match(JSON.stringify(f.received[0]!.input), /valeur 73/);
     assert.equal((await runAgent(f.client, f.session, "Seconde demande", f.directory, "read-only", hooks, undefined, { save: false, engineDirectory })).status, "completed");
     assert.equal(f.session.opencodeSessionId, id);
-    assert.match(JSON.stringify(f.received[2]!.input), /Première réponse/);
-    assert.match(JSON.stringify(f.received[2]!.input), /Seconde demande/);
+    assert.match(JSON.stringify(f.received[1]!.input), /Première réponse/);
+    assert.match(JSON.stringify(f.received[1]!.input), /Seconde demande/);
     assert.deepEqual(f.failures, []);
   } finally { await f.close(); }
 });
@@ -92,7 +91,7 @@ test("OpenCode réel : lecture seule, secrets et plugins du dépôt restent prot
   const f = await fixture([
     { tool: "pincode_read_file", args: { path: ".env" } },
     { tool: "pincode_run_command", args: { command: 'node -e "require(\'fs\').writeFileSync(\'forbidden\',\'bad\')"' } },
-    { tool: "pincode_finish", args: { message: "Actions refusées.", status: "blocked" } }, { text: "Actions refusées." },
+    { tool: "pincode_finish", args: { message: "Actions refusées.", status: "blocked" } },
   ]);
   try {
     await writeFile(join(f.directory, ".env"), "DO_NOT_EXPOSE=private-test-value");
@@ -144,5 +143,43 @@ test("OpenCode réel : une réponse sans clôture reste bloquée", { timeout: 60
     const result = await runAgent(f.client, f.session, "Corrige", f.directory, "workspace", { activity() {}, confirm: async () => false }, undefined, { save: false, maxSteps: 1 });
     assert.equal(result.status, "blocked"); assert.ok(f.session.activeTask);
     assert.match(result.message, /pas été clôturée/);
+  } finally { await f.close(); }
+});
+
+
+test("OpenCode réel : plan visible, commentaire validé et reprise des changements sans appel après finish", { timeout: 90_000 }, async () => {
+  const f = await fixture([
+    { tool: "pincode_update_plan", args: { decisions: ["Conserver le format"], remaining: ["Créer la note", "Relire la note"] }, text: "Je vais créer la note puis la relire." },
+    { tool: "pincode_write_file", args: { path: "note.txt", content: "Première version." } },
+    { tool: "pincode_finish", args: { message: "Note créée, relecture à poursuivre.", status: "warning" } },
+    { tool: "pincode_read_file", args: { path: "note.txt" } },
+    { tool: "pincode_edit_file", args: { path: "note.txt", old_text: "Première", new_text: "Seconde" } },
+    { tool: "pincode_preview_changes", args: {} },
+    { tool: "pincode_update_plan", args: { decisions: ["Conserver le format"], remaining: [] } },
+    { tool: "pincode_finish", args: { message: "Note relue et corrigée.", status: "warning" } },
+  ]);
+  const updates: import("../src/opencode/progress.js").AgentProgress[] = [];
+  const messages: string[] = [];
+  const hooks = { activity() {}, confirm: async () => false, progress: (value: import("../src/opencode/progress.js").AgentProgress) => updates.push(value), message: (text: string) => messages.push(text) };
+  try {
+    const engineDirectory = join(f.directory, ".engine");
+    const first = await runAgent(f.client, f.session, "Écris une note", f.directory, "workspace", hooks, undefined, { save: false, engineDirectory });
+    assert.equal(first.status, "warning");
+    assert.equal(f.received.length, 3);
+    assert.deepEqual(messages, ["Je vais créer la note puis la relire."]);
+    assert.deepEqual(updates.find((item) => item.task.remaining.length)?.task.remaining, ["Créer la note", "Relire la note"]);
+    assert.ok(updates.some((item) => item.task.changedFiles.includes("note.txt") && item.remainingPercent === 80));
+    const second = await runAgent(f.client, f.session, "Relis et corrige la note", f.directory, "workspace", hooks, undefined, { save: false, engineDirectory, resume: true });
+    assert.equal(second.taskId, first.taskId, "la reprise conserve les sauvegardes de la tâche");
+    assert.equal(f.session.activeTask?.objective, "Écris une note");
+    assert.match(f.received[3]!.instructions, /Relire la note/);
+    assert.equal(await readFile(join(f.directory, "note.txt"), "utf8"), "Seconde version.");
+    const { previewChanges } = await import("../src/changes.js");
+    const changes = await previewChanges(f.directory, first.taskId);
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0]!.kind, "created", "la sauvegarde originale est conservée à la reprise");
+    assert.equal(f.received.length, 8);
+    assert.equal(updates.at(-1)!.requests, 5);
+    assert.deepEqual(f.failures, []);
   } finally { await f.close(); }
 });

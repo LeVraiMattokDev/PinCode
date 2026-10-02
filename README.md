@@ -2,6 +2,17 @@
 
 PinCode est l’agent de programmation de PinAI dans le terminal. Il inspecte un projet, propose ou applique des modifications, lance les vérifications utiles et utilise le même compte ainsi que la même limite d’utilisation que l’application PinAI.
 
+## Version 0.9 : suivi et reprise du travail
+
+- Un panneau affiche l'étape suivante, les actions, les appels au modèle, les fichiers modifiés et les commandes réussies. Le quota est actualisé après chaque réponse.
+- Les commentaires publics du modèle accompagnant ses actions apparaissent dès que la réponse complète est validée, et sont conservés dans l'historique.
+- `/task` détaille l'objectif, les décisions, les étapes restantes, les fichiers et les vérifications. `/continue [instruction]` reprend une tâche interrompue ou à vérifier en conservant son identifiant et ses sauvegardes pour `/changes` et `/undo`.
+- `Ctrl+P` ouvre la palette de commandes ; les flèches sélectionnent, Entrée lance la commande ou complète son argument. Échap referme la palette en restituant le brouillon. Pendant une tâche, Échap et Ctrl+C demandent l'arrêt.
+- Une clôture avec `pincode_finish` produit son message final localement, sans appel PinAI supplémentaire. Le nombre d'appels reste borné ; les générations en erreur ne sont pas rejouées.
+- La fermeture de l'interface annule le travail en cours. Les erreurs d'outils restent des erreurs dans l'historique et ne polluent plus le rappel des demandes.
+
+Le moteur OpenCode reste en version 1.18.34. Aucun modèle n'est sélectionné automatiquement. La délégation reste limitée à deux inspections en lecture seule ; les permissions et confirmations continuent de s'appliquer.
+
 ## Version 0.8 : moteur OpenCode
 
 PinCode utilise désormais le **véritable moteur OpenCode 1.18.34** pour la boucle agent, les appels d'outils natifs, le stockage des conversations et la compaction du contexte. L'interface terminal PinCode, la connexion PinAI, les quotas, les permissions, les journaux de commandes et l'annulation des changements sont conservés. Il n'y a pas de retour automatique vers l'ancien moteur JSON si OpenCode échoue.
@@ -182,6 +193,8 @@ Si un fournisseur interrompt une réponse, PinCode conserve le travail déjà ef
 - `/model 2` ou `/model Rabbit Fast` : choisir un modèle ;
 - Un modèle explicite est requis avant la première demande ; ce choix est conservé avec les nouvelles sessions. Le mode automatique des modèles a été retiré.
 - `/plan <demande>` : inspecter et préparer un plan en lecture seule ;
+- `/task` : consulter le plan, les fichiers et les vérifications ;
+- `/continue [instruction]` : reprendre la tâche interrompue avec ses sauvegardes ;
 - `/diff` : voir les changements des fichiers suivis par Git ;
 - `/sessions` et `/resume <identifiant>` : retrouver et reprendre une session du projet ;
 - `/effort rapide`, `/effort équilibré` ou `/effort approfondi` : régler la profondeur de réflexion ;

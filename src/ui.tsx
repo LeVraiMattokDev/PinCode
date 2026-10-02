@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Box, Text, useApp, useInput, useStdout } from "ink";
 import type { PinAiClient, PinAiModel } from "./client.js";
 import { runAgent } from "./opencode/agent.js";
+import { taskDetails, type AgentProgress } from "./opencode/progress.js";
+import { VERSION } from "./version.js";
+import { basename } from "node:path";
 import { commandCompletions, commandHelp, completionDescription, effortLabels, effortSelection, modelSelection, modelsText } from "./commands.js";
 import type { PermissionMode } from "./permissions.js";
 import { forkSession, listSessions, loadSession, resetSession, resumeSession, saveSession, sessionTitle, SessionConflictError, type Session } from "./session.js";
@@ -12,10 +15,10 @@ import { editInput, editorState, rememberPrompt, type EditorState } from "./ui-e
 import { cleanTerminalText, messagesToLines, pageRows, promptHistory, transcriptRows, wrapSpans, type RenderRow, type TranscriptLine } from "./ui-transcript.js";
 
 const defaultStorage = { forkSession, listSessions, loadSession, resetSession, resumeSession, saveSession };
-type Props = { client: PinAiClient; workspace: string; initialMode: PermissionMode; onMcp?: () => Promise<string>; storage?: typeof defaultStorage; diagnosticsEnabled?: boolean };
+type Props = { client: PinAiClient; workspace: string; initialMode: PermissionMode; onMcp?: () => Promise<string>; storage?: typeof defaultStorage; diagnosticsEnabled?: boolean; agent?: typeof runAgent };
 type Confirmation = { question: string; resolve: (answer: boolean) => void };
 
-export function App({ client, workspace, initialMode, onMcp, storage = defaultStorage, diagnosticsEnabled = true }: Props) {
+export function App({ client, workspace, initialMode, onMcp, storage = defaultStorage, diagnosticsEnabled = true, agent = runAgent }: Props) {
   const { forkSession, listSessions, loadSession, resetSession, resumeSession, saveSession } = storage;
   const { exit } = useApp();
   const { stdout } = useStdout();
@@ -34,6 +37,8 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
   const controller = useRef<AbortController | null>(null);
   const [modelsCache, setModelsCache] = useState<PinAiModel[]>([]);
   const [completionIndex, setCompletionIndex] = useState(0);
+  const [progress, setProgress] = useState<AgentProgress | null>(null);
+  const paletteDraft = useRef<string | null>(null);
   const [activity, setActivity] = useState("");
   const [activityTick, setActivityTick] = useState(0);
   const [remainingPercent, setRemainingPercent] = useState<number | null>(null);
@@ -46,7 +51,9 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
   const columns = Math.max(12, size.columns - 4);
   const inputRows = useMemo(() => editorRows(editor, columns - 4), [editor, columns]);
   const conversation = useMemo(() => transcriptRows(lines, columns), [lines, columns]);
-  const pageHeight = Math.max(3, size.rows - Math.min(inputRows.rows.length, 5) - 11 - (!busy && visibleCompletions.length ? visibleCompletions.length + 3 : 0));
+  const visibleTask = progress?.task ?? session?.activeTask;
+  const taskPanel = Boolean(visibleTask && size.rows >= 24);
+  const pageHeight = Math.max(3, size.rows - (busy ? 1 : Math.min(inputRows.rows.length, 5)) - 12 - (busy ? 1 : 0) - (taskPanel ? 2 : 0) - (!busy && visibleCompletions.length ? visibleCompletions.length + 3 : 0));
   const page = pageRows(conversation, scrollOffset, pageHeight);
 
   const append = useCallback((kind: TranscriptLine["kind"], text: string) => setLines((current) => [...current, { kind, text }]), []);
@@ -54,7 +61,7 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
   const clearDraftTimer = () => { if (draftTimer.current) clearTimeout(draftTimer.current); draftTimer.current = null; };
 
   function installSession(next: Session, notice?: string) {
-    clearDraftTimer(); sessionRef.current = next; setSession(next);
+    clearDraftTimer(); sessionRef.current = next; setSession(next); setProgress(null); paletteDraft.current = null;
     const editor = editorState(typeof next.draft === "string" ? next.draft : "");
     editorRef.current = editor; setEditor(editor);
     setLines([...messagesToLines(next.messages), ...taskStatusLines(next), ...(notice ? [{ kind: "status" as const, text: notice }] : []), { kind: "status", text: diagnosticsEnabled ? "Diagnostics activés : consignes et erreurs filtrées transmises à PinAI. Réglage : pincode privacy." : "Diagnostics détaillés désactivés. Réglage : pincode privacy." }]);
@@ -102,7 +109,11 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
     void loadSession(workspace).then((next) => {
       if (mounted) installSession(next, next.messages.length ? `Session reprise · ${sessionTitle(next)} · ${next.id.slice(0, 8)}` : undefined);
     }).catch((error) => { if (mounted) append("error", `${errorText(error)} Utilisez /new pour commencer une nouvelle session.`); });
-    return () => { mounted = false; clearDraftTimer(); };
+    return () => {
+      mounted = false; clearDraftTimer();
+      controller.current?.abort(new Error("Interface fermée."));
+      confirmationRef.current?.resolve(false); confirmationRef.current = null;
+    };
   }, [workspace]);
   useEffect(() => {
     const resize = () => setSize({ columns: stdout.columns || 90, rows: stdout.rows || 32 });
@@ -162,11 +173,26 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
       else if (input.toLowerCase() === "n" || key.return || key.escape) answerConfirmation(false);
       return;
     }
+    if (key.escape && busyRef.current) { controller.current?.abort(new Error("Arrêt demandé.")); setActivity("Arrêt demandé…"); return; }
     if (busyRef.current) return;
+    if (key.ctrl && input === "p") {
+      if (paletteDraft.current === null) { paletteDraft.current = editorRef.current.value; changeEditor(editorState("/")); }
+      else { changeEditor(editorState(paletteDraft.current)); paletteDraft.current = null; }
+      return;
+    }
+    if (key.escape && paletteDraft.current !== null) { changeEditor(editorState(paletteDraft.current)); paletteDraft.current = null; return; }
     if ((key.upArrow || key.downArrow) && visibleCompletions.length > 0) {
       setCompletionIndex((current) => (current + (key.downArrow ? 1 : -1) + completions.length) % completions.length); return;
     }
     if (key.tab && visibleCompletions.length > 0) { changeEditor(editorState(completions[completionIndex] ?? completions[0] ?? editorRef.current.value)); return; }
+    if (key.return && !key.shift && !key.meta && Date.now() >= editorRef.current.pasteUntil && visibleCompletions.length > 0) {
+      const chosen = completions[completionIndex] ?? completions[0]!;
+      if (chosen.trim() !== editorRef.current.value.trim()) {
+        if (["/plan ", "/resume ", "/rename ", "/mode ", "/effort "].includes(chosen)) changeEditor(editorState(chosen));
+        else void submit(chosen.trim());
+        return;
+      }
+    }
     const result = editInput(editorRef.current, input, key, sessionRef.current?.promptHistory ?? promptHistory(sessionRef.current?.messages ?? []));
     changeEditor(result.state);
     if (result.submit !== undefined) void submit(result.submit);
@@ -179,12 +205,14 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
     let current = sessionRef.current;
     if (!current && prompt !== "/new") { append("status", "La session n'est pas disponible. Utilisez /new pour commencer."); return; }
     const planning = prompt.startsWith("/plan ");
-    const agentPrompt = !prompt.startsWith("/") || planning;
+    const continuing = prompt === "/continue" || prompt.startsWith("/continue ");
+    const agentPrompt = !prompt.startsWith("/") || planning || continuing;
+    if (continuing && !current?.activeTask) { append("status", "Aucune tâche interrompue à reprendre. Consultez /task ou envoyez une nouvelle demande."); return; }
     if (agentPrompt && !current?.assistantId) {
       pendingPrompt.current = value;
       append("status", "Choisissez votre modèle avec /model <nom ou numéro>. Votre demande est conservée dans la saisie."); return;
     }
-    clearDraftTimer(); setBusy(true); setScrollOffset(0);
+    clearDraftTimer(); setBusy(true); setScrollOffset(0); paletteDraft.current = null;
     if (current) current.promptHistory = rememberPrompt(current.promptHistory ?? promptHistory(current.messages), value);
     changeEditor(editorState(), false);
     try {
@@ -198,6 +226,10 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
       if (prompt === "/clear") { clearTerminal(); setLines([]); return; }
       if (prompt === "/history") { setLines([...messagesToLines(current.messages), ...taskStatusLines(current)]); return; }
       if (prompt === "/help" || prompt === "/commands") { append("assistant", commandHelp); return; }
+      if (prompt === "/task") {
+        const task = current.activeTask ?? progress?.task;
+        append("status", task ? taskDetails(task) : "Aucune tâche enregistrée dans cette session."); return;
+      }
       if (prompt === "/status") {
         append("status", `Projet : ${workspace}\nSession : ${sessionTitle(current)} · ${current.id.slice(0, 8)}\nModèle : ${current.assistantName ?? "À sélectionner avec /model"}\nEffort : ${effortLabels[current.effort ?? "medium"]}\nMode : ${mode}${current.activeTask ? `\nTâche en cours : ${current.activeTask.objective}` : ""}`); return;
       }
@@ -273,16 +305,20 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
       if (!agentPrompt) throw new Error("Commande inconnue ou incomplète. Consultez /help.");
       current = await persist(current);
       const abort = new AbortController(); controller.current = abort;
-      setActivity("PinCode analyse la demande"); append("user", prompt);
-      const result = await runAgent(client, current, planning ? `Prépare un plan pour cette demande, sans modifier de fichier ni exécuter de commande de modification : ${prompt.slice(6)}` : prompt, workspace, planning ? "read-only" : mode, {
+      setProgress(null); setActivity("PinCode analyse la demande"); append("user", prompt);
+      const instruction = planning ? `Prépare un plan pour cette demande, sans modifier de fichier ni exécuter de commande de modification : ${prompt.slice(6)}`
+        : continuing ? `Reprends la tâche interrompue à partir de son état enregistré, vérifie ce qui reste et conserve le travail existant.${prompt.slice(9).trim() ? ` Nouvelle instruction : ${prompt.slice(9).trim()}` : ""}` : prompt;
+      const result = await agent(client, current, instruction, workspace, planning ? "read-only" : mode, {
         confirm, activity: setActivity,
+        progress: (next) => { setProgress(next); setRemainingPercent(next.remainingPercent); },
+        message: (text) => append("assistant", text),
         event: (text) => append(/^Action|^Outil/.test(text) ? "action" : "status", text),
-      }, abort.signal);
+      }, abort.signal, { resume: continuing });
       append("assistant", result.message); setRemainingPercent(result.remainingPercent);
       const labels: Record<string, string> = { completed: "Terminé", warning: "À vérifier", blocked: "Bloqué" };
       if (result.status) append("status", `${labels[result.status] ?? result.status}${result.taskId ? ` · tâche ${result.taskId}` : ""}${result.verification?.length ? `\n${result.verification.join("\n")}` : ""}`);
     } catch (error) {
-      if (controller.current?.signal.aborted) append("status", "Génération arrêtée. Les actions déjà effectuées restent consultables avec /changes.");
+      if (controller.current?.signal.aborted) append("status", "Travail arrêté et conservé. /continue reprend la tâche ; /task montre le plan et /changes les modifications.");
       else if (error instanceof SessionConflictError && current) { await persist(current).catch((failure) => append("error", errorText(failure))); append("status", "La tâche a été interrompue pour conserver les versions de chaque fenêtre."); }
       else append("error", errorText(error));
     } finally {
@@ -296,25 +332,35 @@ export function App({ client, workspace, initialMode, onMcp, storage = defaultSt
   return (
     <Box flexDirection="column" paddingX={1}>
       <Box borderStyle="round" borderColor="#dc6645" paddingX={1} justifyContent="space-between">
-        <Text bold color="#dc6645">PinCode </Text><Text wrap="truncate-end" dimColor>{cleanTerminalText(session?.assistantName ?? "Choisir avec /model")} · {effortLabels[session?.effort ?? "medium"]} · {mode}{remainingPercent === null ? "" : ` · ${remainingPercent}%`}</Text>
+        <Text bold color="#dc6645">PinCode {VERSION} </Text><Text wrap="truncate-end" dimColor>{singleLine(session?.assistantName ?? "Choisir avec /model")} · {effortLabels[session?.effort ?? "medium"]} · {mode}{remainingPercent === null ? "" : ` · ${remainingPercent}%`}</Text>
       </Box>
+      <Text dimColor wrap="truncate-end">{singleLine(basename(workspace))} · {singleLine(session ? sessionTitle(session) : "Chargement de la session…")}</Text>
       <Box flexDirection="column" height={pageHeight} overflow="hidden">
+        {session && lines.length <= 1 && !busy && !session?.activeTask ? <Box flexDirection="column" marginBottom={1}>
+          <Text bold>Que souhaitez-vous construire ?</Text>
+          <Text dimColor>{session?.assistantId ? "Décrivez une modification ou utilisez /plan pour préparer le travail." : "Choisissez un modèle avec /model, puis décrivez votre demande."}</Text>
+          <Text dimColor>Ctrl+P ouvre les commandes · /sessions retrouve vos conversations</Text>
+        </Box> : null}
         {page.rows.map((row, index) => <Row key={page.start + index} row={row} />)}
       </Box>
       <Text dimColor>{page.total ? `${page.start + 1}–${page.end}/${page.total} lignes · ` : ""}Page↑/Page↓ parcourir{page.offset ? " · Ctrl+Fin revenir au présent" : ""}</Text>
+      {taskPanel && visibleTask ? <Box flexDirection="column">
+        <Text wrap="truncate-end" color="cyan">{progress ? `${progress.actions} actions · ${progress.requests}/${progress.maxRequests} appels modèle · ` : ""}{visibleTask.changedFiles.length} fichiers · {visibleTask.checks.filter((check) => check.startsWith("OK :")).length} commandes réussies{visibleTask.checks.some((check) => check.startsWith("ÉCHEC :")) ? " · échec à corriger" : ""}</Text>
+        <Text dimColor wrap="truncate-end">{visibleTask.remaining.length ? `À suivre : ${singleLine(visibleTask.remaining[0]!)}` : busy ? "Plan et vérifications en cours · /task pour les détails" : session?.activeTask ? "Tâche à reprendre : /continue · détails : /task" : "Détails : /task · modifications : /changes"}</Text>
+      </Box> : null}
       {confirmation ? <Box borderStyle="round" borderColor="yellow" paddingX={1}><Text>Autoriser l'action décrite ci-dessus ? <Text bold>[o/N]</Text></Text></Box> : (
         <>
           <Box borderStyle="round" borderColor={busy ? "yellow" : "gray"} paddingX={1} flexDirection="column">
-            {busy ? <Text dimColor>PinCode travaille… Ctrl+C pour arrêter</Text> : inputRows.rows.slice(inputRows.start, inputRows.start + 5).map((row, index) => <Box key={index}><Text color="#dc6645">{index === 0 ? "› " : "  "}</Text><Row row={row} /></Box>)}
+            {busy ? <Text dimColor>PinCode travaille… Échap ou Ctrl+C pour arrêter</Text> : inputRows.rows.slice(inputRows.start, inputRows.start + 5).map((row, index) => <Box key={index}><Text color="#dc6645">{index === 0 ? "› " : "  "}</Text><Row row={row} /></Box>)}
           </Box>
-          {busy ? <Text color="yellow" wrap="truncate-end">{["·", "•", "●", "•"][Math.floor(activityTick / 150) % 4]} {cleanTerminalText(activity || "PinCode travaille")} · {formatDuration(activityTick)}</Text> : null}
+          {busy ? <Text color="yellow" wrap="truncate-end">{["·", "•", "●", "•"][Math.floor(activityTick / 150) % 4]} {singleLine(activity || "PinCode travaille")} · {formatDuration(activityTick)}</Text> : null}
           {!busy && visibleCompletions.length > 0 ? <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
             {visibleCompletions.map((completion, index) => <Text key={completion} wrap="truncate-end" color={index + completionStart === completionIndex ? "cyan" : undefined}>{index + completionStart === completionIndex ? "› " : "  "}<Text bold={index + completionStart === completionIndex}>{completion.trim()}</Text><Text dimColor>  {completionDescription(completion)}</Text></Text>)}
             <Text dimColor>↑↓ choisir · Tab compléter · Entrée exécuter</Text>
           </Box> : null}
         </>
       )}
-      <Text dimColor wrap="truncate-end">Entrée envoyer · Alt/Shift+Entrée ou Ctrl+J nouvelle ligne · ↑↓ rappels · /help</Text>
+      <Text dimColor wrap="truncate-end">Entrée envoyer · Alt+Entrée nouvelle ligne · Ctrl+P commandes · /help</Text>
     </Box>
   );
 }
@@ -331,6 +377,7 @@ function editorRows(editor: EditorState, columns: number) {
   const cursorRow = rows.findIndex((row) => row.spans.some((span) => span.inverse));
   return { rows, start: Math.max(0, cursorRow - 4) };
 }
+function singleLine(text: string) { return cleanTerminalText(text).replace(/\s+/g, " "); }
 function errorText(error: unknown) { return error instanceof Error ? error.message : "Une erreur est survenue."; }
 function taskStatusLines(session: Session): TranscriptLine[] {
   const task = session.activeTask;

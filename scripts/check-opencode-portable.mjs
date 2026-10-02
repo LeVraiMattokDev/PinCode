@@ -32,7 +32,7 @@ export async function checkOpenCodePortable({ temporary, portable, executable, c
           name, arguments: JSON.stringify(calls === 1 ? { path: "probe.txt" } : { message: "Portable vérifié.", status: "completed" }),
         } }] }));
       } else {
-        assert.equal(calls, 3, "Unexpected extra model request");
+        assert.fail("Unexpected extra model request after finish");
         response.end(JSON.stringify({ output_text: "Portable vérifié.", finish_reason: "stop" }));
       }
     } catch (error) { errors.push(error); response.writeHead(400).end(JSON.stringify({ error: { message: String(error) } })); }
@@ -45,7 +45,7 @@ export async function checkOpenCodePortable({ temporary, portable, executable, c
     });
     assert.deepEqual(errors, []);
     const answer = JSON.parse(result.stdout);
-    assert.equal(answer.status, "completed"); assert.equal(calls, 3);
+    assert.equal(answer.status, "completed"); assert.equal(calls, 2);
     assert.match(answer.message, /Portable vérifié/);
   } finally {
     server.closeAllConnections();

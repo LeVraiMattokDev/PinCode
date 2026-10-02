@@ -60,3 +60,76 @@ test("le terminal réel reprend l'historique, colle sans exécuter et conserve l
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+
+async function waitFor(check: () => boolean) {
+  const end = Date.now() + 4000;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("État du terminal attendu non atteint");
+    await delay(30);
+  }
+}
+
+test("le terminal suit le plan, reprend la tâche et annule sur Échap ou fermeture", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pincode-ui-progress-"));
+  const storage = createSessionStore(directory);
+  const session = await storage.resetSession("progress-project");
+  session.assistantId = "model-test"; session.assistantName = "Modèle Test";
+  session.activeTask = { id: "task-resume", objective: "Corriger le projet", startedAt: new Date().toISOString(), decisions: [], remaining: ["Relire la correction"], changedFiles: ["app.ts"], checks: [] };
+  await storage.saveSession(session);
+  const stdin = new TerminalInput(); const stdout = new TerminalOutput();
+  let frame = ""; let calls = 0; let cancelled = 0;
+  stdout.on("data", (chunk: Buffer) => { if (chunk.length > 20) frame = cleanTerminalText(chunk.toString()); });
+  const client = { models: async () => [{ id: "model-test", name: "Modèle Test" }] } as unknown as PinAiClient;
+  const agent: typeof import("../src/opencode/agent.js").runAgent = async (_client, current, prompt, _workspace, mode, hooks, signal, options) => {
+    assert.equal(options?.resume, true); assert.equal(mode, "workspace");
+    assert.match(prompt, /Reprends la tâche/); assert.equal(current.activeTask?.id, "task-resume");
+    calls++;
+    hooks.progress?.({ task: structuredClone(current.activeTask!), requests: 2, maxRequests: 100, actions: 3, remainingPercent: 72 });
+    hooks.message?.("Je relis la correction existante.");
+    return new Promise((_resolve, reject) => signal!.addEventListener("abort", () => { cancelled++; reject(signal!.reason); }, { once: true }));
+  };
+  const instance = render(React.createElement(App, { client, workspace: "progress-project", initialMode: "workspace", storage, agent }), { stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream, stderr: stdout as unknown as NodeJS.WriteStream, exitOnCtrlC: false, patchConsole: false, debug: true });
+  const send = async (value: string) => { stdin.write(value); await delay(120); stdin.write("\r"); };
+  try {
+    await waitFor(() => frame.includes("Relire la correction"));
+    stdin.write("Brouillon à conserver"); await delay(120);
+    stdin.write("\u0010"); await waitFor(() => frame.includes("Choisir le modèle"));
+    stdin.write("\u001b"); await waitFor(() => frame.includes("Brouillon à conserver"));
+    await delay(600);
+    assert.equal((await storage.loadSession("progress-project")).draft, "Brouillon à conserver");
+    stdin.write("\u0015"); await delay(100);
+    await send("/task"); await waitFor(() => frame.includes("Aucune vérification exécutée"));
+    await send("/continue"); await waitFor(() => calls === 1 && frame.includes("3 actions"));
+    assert.match(frame, /2\/100 appels modèle/); assert.match(frame, /72%/);
+    assert.match(frame, /Je relis la correction/);
+    stdin.write("\u001b"); await waitFor(() => cancelled === 1 && frame.includes("Travail arrêté"));
+    stdout.columns = 42; stdout.rows = 20; stdout.emit("resize"); await delay(80);
+    assert.ok(frame.split("\n").length <= 20, "le petit terminal doit rester dans sa hauteur");
+    await send("/continue"); await waitFor(() => calls === 2);
+    instance.unmount(); await waitFor(() => cancelled === 2);
+  } finally {
+    instance.unmount(); instance.cleanup(); stdin.destroy(); stdout.destroy();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("Entrée exécute la commande sélectionnée dans la palette", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pincode-ui-palette-"));
+  const storage = createSessionStore(directory);
+  await storage.resetSession("palette-project");
+  const stdin = new TerminalInput(); const stdout = new TerminalOutput();
+  let frame = "";
+  stdout.on("data", (chunk: Buffer) => { if (chunk.length > 20) frame = cleanTerminalText(chunk.toString()); });
+  const client = { models: async () => [] } as unknown as PinAiClient;
+  const instance = render(React.createElement(App, { client, workspace: "palette-project", initialMode: "read-only", storage }), { stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream, stderr: stdout as unknown as NodeJS.WriteStream, exitOnCtrlC: false, patchConsole: false, debug: true });
+  try {
+    await waitFor(() => frame.includes("Que souhaitez-vous construire"));
+    stdin.write("/sta"); await delay(120); stdin.write("\r");
+    await waitFor(() => frame.includes("Projet : palette-project")).catch(() => { throw new Error(frame); });
+    assert.doesNotMatch(frame, /Commande inconnue/);
+  } finally {
+    instance.unmount(); instance.cleanup(); stdin.destroy(); stdout.destroy();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

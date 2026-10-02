@@ -95,7 +95,7 @@ async function main() {
     const stop = () => abort.abort(new Error("Arrêt demandé."));
     process.once("SIGINT", stop); process.once("SIGTERM", stop);
     try {
-      const result = await runAgent(client, session, prompt, workspace, modeValue as PermissionMode, { activity: (message) => process.stderr.write(`${message}\n`), event: (message) => process.stderr.write(`${message}\n`), confirm: async (question) => { process.stderr.write(`Autorisation requise (refusée en mode non interactif) : ${question}\n`); return false; } }, abort.signal, { maxSteps, save: false });
+      const result = await runAgent(client, session, prompt, workspace, modeValue as PermissionMode, { activity: (message) => process.stderr.write(`${message}\n`), message: (message) => process.stderr.write(`${message}\n`), event: (message) => process.stderr.write(`${message}\n`), confirm: async (question) => { process.stderr.write(`Autorisation requise (refusée en mode non interactif) : ${question}\n`); return false; } }, abort.signal, { maxSteps, save: false });
       process.stdout.write(args.includes("--json") ? `${JSON.stringify(result)}\n` : `${result.message}\nStatut : ${result.status}\n`);
       process.exitCode = result.status === "completed" ? 0 : result.status === "warning" ? 2 : 3;
     } finally { process.removeListener("SIGINT", stop); process.removeListener("SIGTERM", stop); }
@@ -121,7 +121,7 @@ function valueAfter(args: string[], key: string) {
 }
 
 function help() {
-  process.stdout.write(`Version ${VERSION}\nNouveau : pincode doctor, update, --version, mcp, privacy on|off\nExécution sans interface :\n  pincode exec --model "Rabbit 1" [--mode read-only|workspace|autonomous] [--max-steps 40] [--json] -- "Consigne"\nLes confirmations sont refusées en mode non interactif ; aucune permission implicite.\nSessions : /sessions, /resume, /rename, /history, /changes, /undo, /usage, /mcp\n\n`);
+  process.stdout.write(`Version ${VERSION}\nNouveau : pincode doctor, update, --version, mcp, privacy on|off\nExécution sans interface :\n  pincode exec --model "Rabbit 1" [--mode read-only|workspace|autonomous] [--max-steps 40] [--json] -- "Consigne"\nLes confirmations sont refusées en mode non interactif ; aucune permission implicite.\nSessions : /sessions, /resume, /rename, /history, /task, /continue, /changes, /undo, /usage, /mcp\n\n`);
   process.stdout.write(`PinCode — l'agent de programmation PinAI\n\nUtilisation :\n  pincode login [--url https://ai.pinstudio.ch] [--api-key pinai_…]\n  pincode [--cwd chemin] [--mode workspace]\n  pincode models\n  pincode whoami\n  pincode logout\n  pincode uninstall [--purge]\n\nDans PinCode : /model, /effort, /mode, /whoami, /status, /new, /clear, /help, /quit\nAppuyez sur Tab pour compléter une commande.\nModes : read-only, workspace, autonomous\n`);
 }
 

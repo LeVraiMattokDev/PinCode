@@ -56,3 +56,9 @@ test("le menu d'autocomplétion explique chaque commande", () => {
   assert.equal(completionDescription("/model "), "Choisir le modèle");
   assert.equal(completionDescription("/effort approfondi"), "Régler la profondeur de réflexion");
 });
+
+
+test("les commandes exposent le suivi et la reprise de tâche", () => {
+  assert.deepEqual(commandCompletions("/cont"), ["/continue"]);
+  assert.deepEqual(commandCompletions("/ta"), ["/task"]);
+});

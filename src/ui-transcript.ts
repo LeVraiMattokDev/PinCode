@@ -26,8 +26,8 @@ export function messagesToLines(messages: AgentMessage[]): TranscriptLine[] {
         const target = [args.path, args.command, args.query, args.pattern].find((value) => typeof value === "string");
         lines.push({ kind: "action", text: `${envelope.tool}${target ? ` · ${String(target)}` : ""}` });
       } else lines.push({ kind: "assistant", text: message.content });
-    } else if (/^(?:Résultat de l'outil |L'outil .+ a échoué)/.test(message.content)) {
-      lines.push({ kind: /a échoué/.test(message.content.split("\n")[0] ?? "") ? "error" : "action", text: message.content });
+    } else if (/^(?:Résultat de l'outil |Échec de l'outil |L'outil .+ a échoué)/.test(message.content)) {
+      lines.push({ kind: /a échoué|^Échec/.test(message.content.split("\n")[0] ?? "") ? "error" : "action", text: message.content });
     } else if (!/^(?:Réponse invalide :|Demande initiale de la session :|Vérification requise :|Rappel PinCode :)/.test(message.content)) {
       lines.push({ kind: "user", text: message.content });
     }
