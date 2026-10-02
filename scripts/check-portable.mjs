@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { checkOpenCodePortable } from "./check-opencode-portable.mjs";
 
 const run = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -65,14 +66,18 @@ function inspect(filename) {
   const help = await run(executable, [...nodeArgs, cli, "--help"], options);
   for (const expected of [`Version ${manifest.version}`, "PinCode", "pincode login", "pincode exec", "pincode doctor", "read-only", "autonomous"]) assert.ok(help.stdout.includes(expected), `Texte absent de --help : ${expected}`);
   assert.doesNotMatch(`${version.stderr}\n${help.stderr}`, /connectez-vous|authentification|unauthorized|ECONNREFUSED|Cannot find (?:module|package)/i);
+  const upstream = JSON.parse(await readFile(join(portable, "third_party/opencode/upstream.json"), "utf8"));
+  const engine = await run(executable, [...nodeArgs, cli, "engine", "--version"], options);
+  assert.equal(engine.stdout.trim(), `OpenCode ${upstream.version}`, "Le moteur natif doit fonctionner depuis le paquet isolé.");
   // keytar is intentionally loaded lazily by the CLI. Check the shipped native
   // module explicitly without calling any credential-store operation.
   await run(executable, [...nodeArgs, "--input-type=commonjs", "-e", "const { homedir } = require('node:os'); if (homedir() !== process.env.USERPROFILE) throw new Error('Profil utilisateur non isolé'); const keytar = require('keytar'); if (typeof keytar.getPassword !== 'function') throw new Error('API keytar absente');"], options);
+  await checkOpenCodePortable({ temporary, portable, executable, cli, nodeArgs, options, run });
   const modules = (await readFile(audit, "utf8")).trim().split("\n").filter(Boolean);
   assert.ok(modules.length, "Aucun module contrôlé : l'audit de résolution n'a pas fonctionné.");
   assert.ok(modules.every((line) => line.startsWith("INSIDE\t")), "Une dépendance externe au portable a été résolue.");
   assert.ok(modules.some((line) => /keytar[\\/]build[\\/]Release[\\/]keytar\.node$/.test(line)), "L'extension native keytar livrée n'a pas été chargée.");
-  process.stdout.write(`Portable ${platform}-${process.arch} ${manifest.version} : --version et --help OK sans authentification ; ${new Set(modules).size} modules contrôlés, tous dans la copie isolée.\n`);
+  process.stdout.write(`Portable ${platform}-${process.arch} ${manifest.version} : version, aide et tâche OpenCode réelle OK (PinAI simulé) ; ${new Set(modules).size} modules contrôlés, tous dans la copie isolée.\n`);
 } finally {
   const current = await realpath(temporary);
   assert.equal(current, canonicalTemporary, "Le dossier temporaire a changé : nettoyage refusé.");

@@ -7,6 +7,7 @@ import { VERSION } from "./version.js";
 import { verifiedPortableRoot } from "./uninstall.js";
 import { configDirectory, type Config } from "./config.js";
 import { PinAiClient } from "./client.js";
+import { engineVersion } from "./opencode/runtime.js";
 
 export async function executables(name: string, searchPath = process.env.PATH ?? "") {
   const extensions = process.platform === "win32" ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.PS1").split(";") : [""];
@@ -24,6 +25,8 @@ export async function doctor(config: Config) {
   let account = "Non connecté ou PinAI indisponible (pincode login pour se connecter).";
   try { await new PinAiClient(config).profile(); account = "Compte PinAI connecté."; } catch { /* Do not expose credential errors. */ }
   const lines = [`PinCode ${VERSION} · ${platform()} ${arch()} · Node ${process.version}`, `Runtime : ${process.execPath}`, `Configuration : ${configDirectory}`, account, `Git : ${git.length ? "disponible" : "absent — les fonctions Git seront indisponibles"}`, `Recherche : ${rg.length ? "ripgrep disponible" : "recherche intégrée (ripgrep absent)"}`, `Collecte diagnostics : ${config.telemetry === false ? "désactivée" : "activée — consignes et erreurs filtrées (masquage non garanti pour tout texte libre)"}`, "Commandes PinCode trouvées :", ...launchers.map((p) => `  ${p}`)];
+  try { lines.splice(1, 0, `Moteur : OpenCode ${await engineVersion()}`); }
+  catch { lines.splice(1, 0, "Moteur OpenCode absent ou incompatible : réinstallez PinCode (npm ci depuis les sources)."); }
   if (!launchers.length) lines.push("  absente du PATH : ouvrez un nouveau terminal après installation.");
   if (new Set(launchers.map((p) => p.replace(/\.(?:cmd|ps1|exe|bat)$/i, ""))).size > 1) lines.push("Plusieurs installations détectées : le premier chemin dans PATH est utilisé. Désinstallez explicitement les copies inutiles.");
   return lines.join("\n");

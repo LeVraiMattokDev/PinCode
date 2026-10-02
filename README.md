@@ -2,6 +2,42 @@
 
 PinCode est l’agent de programmation de PinAI dans le terminal. Il inspecte un projet, propose ou applique des modifications, lance les vérifications utiles et utilise le même compte ainsi que la même limite d’utilisation que l’application PinAI.
 
+## Version 0.8 : moteur OpenCode
+
+PinCode utilise désormais le **véritable moteur OpenCode 1.18.34** pour la boucle agent, les appels d'outils natifs, le stockage des conversations et la compaction du contexte. L'interface terminal PinCode, la connexion PinAI, les quotas, les permissions, les journaux de commandes et l'annulation des changements sont conservés. Il n'y a pas de retour automatique vers l'ancien moteur JSON si OpenCode échoue.
+
+La dépendance `opencode-ai` est figée dans le manifeste et le verrou npm. Sa source est [anomalyco/opencode](https://github.com/anomalyco/opencode/tree/aec0b9a6d8898f68f923aaf08b7306d931fd9d76), commit `aec0b9a6d8898f68f923aaf08b7306d931fd9d76`. La licence MIT et la provenance sont conservées dans `third_party/opencode/`. PinCode est un projet indépendant, sans affiliation avec l'équipe OpenCode.
+
+```bash
+npm ci
+npm run build
+node dist/cli.js engine --version
+npm run test:opencode
+```
+
+L'instance PinAI doit prendre en charge les champs natifs `tools`, `tool_calls` et les messages `tool` sur `/api/v1/responses`. Le modèle reste explicitement choisi dans PinCode et chaque appel conserve les identifiants de tâche et de session ainsi que l'effort demandé. Les identifiants PinAI ne sont jamais copiés dans la configuration OpenCode.
+
+Le moteur démarre dans un répertoire privé, avec son API et la passerelle limitées à `127.0.0.1` et protégées par des identifiants éphémères. Ses outils directs, plugins de dépôt, fournisseurs externes, partage et mises à jour automatiques sont désactivés. Les accès au véritable projet passent par les outils protégés de PinCode. Ce cloisonnement de configuration n'est pas un bac à sable système pour les commandes shell autorisées.
+
+Les anciennes sessions sont conservées et leur historique est importé au premier usage. L'état OpenCode des sessions interactives reste sous `~/.pincode/opencode/`; les exécutions `exec` utilisent un stockage moteur temporaire. `/new` ouvre une session distincte. `pincode uninstall --purge` retire aussi ces données moteur.
+
+Une réponse native est validée en entier avant de transmettre ses appels d'outils : une réponse tronquée ou interrompue n'exécute aucune action partielle. Le texte du modèle est donc affiché à la fin de sa génération ; l'activité des outils et la sortie des commandes continuent d'être affichées pendant le travail. Les générations ayant échoué ne sont pas rejouées automatiquement ; les refus temporaires 429 restent bornés et annulables.
+
+### Sources et tests du moteur
+
+`npm run upstream:fetch` récupère le code source exact dans `.upstream/opencode/`, vérifie le commit et la version et refuse d'écraser des modifications locales. Ce dossier est ignoré par Git. L'installation normale utilise le binaire publié de cette même version ; elle ne nécessite pas Bun.
+
+Pour reconstruire le moteur depuis ses sources, utilisez la version Bun indiquée par le `packageManager` du dépôt récupéré, puis les commandes amont :
+
+```bash
+npm run upstream:fetch
+cd .upstream/opencode
+bun install --frozen-lockfile
+OPENCODE_VERSION=1.18.34 bun run packages/opencode/script/build.ts --single --baseline --skip-embed-web-ui
+```
+
+La reconstruction amont est distincte du build TypeScript de PinCode. Les tests d'intégration exécutent le binaire officiel réel avec un serveur PinAI simulé localement : lecture, correction, commande de test, permissions, reprise de session, refus de plugins de dépôt, quota et annulation. Ils ne consomment pas de quota PinAI et ne valident pas la disponibilité d'une instance distante. La CI répète les contrôles sur Linux, Windows et macOS ; un lancement local valide seulement sa propre plateforme.
+
 ## Version 0.6 : travailler et reprendre sans perdre le fil
 
 - `/model` : sélection explicite d'un modèle autorisé. Aucun remplacement automatique en cas d'indisponibilité.
@@ -101,7 +137,7 @@ La commande `pincode login` ouvre PinAI dans le navigateur. Après validation, r
 
 ## Partager PinCode
 
-Le dépôt produit automatiquement des archives portables pour Windows x64, macOS Apple Silicon, macOS Intel (10.15 ou plus récent) et Linux x64. Elles embarquent le runtime nécessaire : l’utilisateur n’a pas besoin d’installer Node.js.
+Le dépôt produit automatiquement des archives portables pour Windows x64, macOS Apple Silicon, macOS Intel et Linux x64. Elles embarquent Node.js et le moteur OpenCode : l’utilisateur n’a pas besoin d’installer ces runtimes. Git reste requis. Les binaires x64 utilisent la variante baseline pour fonctionner sans AVX2. La compatibilité des anciens systèmes, notamment macOS 10.15, n'est plus garantie par cette version du moteur.
 
 Pour préparer la version portable de la machine actuelle :
 
@@ -139,7 +175,7 @@ Le terminal est nettoyé au lancement pour garder une interface lisible. Tapez `
 
 Pendant une demande, PinCode affiche en direct l'étape en cours, le temps écoulé, l'arrivée de la réponse du modèle et la sortie utile des commandes exécutées. Utilisez `Ctrl+C` pour interrompre le travail.
 
-Si un fournisseur ferme exceptionnellement un flux sans texte, PinCode retente automatiquement la réponse. Les fichiers existants peuvent être réécrits par l'agent après lecture, sans dépendre d'un patch Git fragile.
+Si un fournisseur interrompt une réponse, PinCode conserve le travail déjà effectué et signale l'erreur sans rejouer la génération. Les fichiers existants peuvent être réécrits par l'agent après lecture, sans dépendre d'un patch Git fragile.
 
 - `/new` : repartir sur une nouvelle session pour ce projet ;
 - `/model` : charger les modèles disponibles avec votre forfait ;
@@ -187,7 +223,11 @@ Le client intégré est public : aucun secret OAuth n’est inclus dans PinCode.
 
 - `src/oauth.ts` : PKCE, navigateur, rotation et révocation des jetons ;
 - `src/client.ts` : client de l’API de génération PinAI ;
-- `src/agent.ts` : boucle agent et historique ;
+- `src/opencode/agent.ts` : moteur OpenCode, état des tâches et reprise des sessions ;
+- `src/opencode/runtime.ts` : lancement et arrêt du moteur local isolé ;
+- `src/opencode/bridge.ts` : passerelle locale authentifiée entre OpenCode, PinAI et les outils ;
+- `src/opencode/provider.ts` : traduction des appels natifs et validation des réponses ;
+- `src/agent.ts` : ancien moteur conservé comme référence de compatibilité et pour ses tests, non utilisé par le CLI ou l'interface ;
 - `src/tools.ts` : outils locaux bornés au workspace ;
 - `src/permissions.ts` : modes et confirmations ;
 - `src/ui.tsx` : interface terminal ;

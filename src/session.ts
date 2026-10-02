@@ -25,6 +25,7 @@ export type Session = {
   promptHistory?: string[];
   activeTask?: TaskState;
   lastTaskId?: string;
+  opencodeSessionId?: string;
 };
 
 export class SessionConflictError extends Error {

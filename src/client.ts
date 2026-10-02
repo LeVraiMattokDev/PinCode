@@ -6,6 +6,7 @@ import { platform, arch } from "node:os";
 import { VERSION } from "./version.js";
 import { redactDiagnostic } from "./privacy.js";
 import { deadline, withAbort } from "./deadline.js";
+import { nativeRequest, nativeResponse, type NativeContext } from "./opencode/provider.js";
 
 export type AgentMessage = { role: "user" | "assistant"; content: string };
 export type PinAiResponse = { text: string; remainingPercent: number | null };
@@ -37,6 +38,29 @@ export class PinAiClient {
     private readonly config: Config,
     private readonly tokenProvider: (config: Config) => Promise<string> = accessToken,
   ) {}
+
+  /** Native tool calling for OpenCode. OAuth stays in this process, never in its configuration. */
+  async completeNative(request: unknown, context: NativeContext) {
+    const { body, stream } = nativeRequest(request, context);
+    const signal = deadline(context.signal, 15 * 60_000);
+    const token = await withAbort(this.tokenProvider(this.config), signal);
+    const encoded = JSON.stringify(body);
+    const response = await withAbort(fetchGeneration(new URL("/api/v1/responses", this.config.baseUrl), {
+      method: "POST", redirect: "error", signal,
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": `PinCode/${VERSION}` },
+      body: encoded,
+    }), signal);
+    const raw = await withAbort(response.text(), signal);
+    if (raw.length > 2_000_000) throw new Error("Réponse PinAI trop volumineuse.");
+    const value = JSON.parse(raw) as { error?: { message?: string } };
+    if (!response.ok) {
+      const message = response.status === 401 ? "Votre session PinAI n'est plus valide. Lancez pincode login."
+        : response.status === 402 ? "Votre limite d'utilisation PinAI est atteinte."
+        : value.error?.message || `PinAI est indisponible (HTTP ${response.status}).`;
+      throw Object.assign(new Error(message), { status: response.status });
+    }
+    return { result: nativeResponse(value, encoded.length), stream };
+  }
 
   async respond(input: AgentMessage[], instructions: string, signal?: AbortSignal, assistantId: string | null = null, effort: ResponseEffort = "medium", taskId?: string, onWait?: (message: string) => void, stableSessionId?: string): Promise<PinAiResponse> {
     signal = deadline(signal, 15 * 60_000);

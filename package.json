@@ -1,7 +1,7 @@
 {
   "name": "@pinai/pincode",
-  "version": "0.7.2",
-  "description": "Agent de programmation PinAI dans le terminal",
+  "version": "0.8.0",
+  "description": "Agent de programmation PinAI basé sur le moteur OpenCode",
   "type": "module",
   "bin": {
     "pincode": "dist/cli.js"
@@ -9,7 +9,8 @@
   "files": [
     "dist",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "third_party"
   ],
   "engines": {
     "node": ">=20"
@@ -21,7 +22,9 @@
     "check:portable": "node scripts/check-portable.mjs",
     "test": "node --import tsx --test --test-reporter=spec test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src test"
+    "lint": "eslint src test",
+    "upstream:fetch": "node scripts/opencode-source.mjs",
+    "test:opencode": "node --import tsx --test --test-reporter=spec test/opencode-*.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
@@ -29,6 +32,7 @@
     "ink-text-input": "^6.0.0",
     "keytar": "^7.9.0",
     "open": "^10.2.0",
+    "opencode-ai": "1.18.34",
     "react": "^19.2.0",
     "zod": "^4.1.12"
   },

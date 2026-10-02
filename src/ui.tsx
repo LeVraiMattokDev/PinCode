@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useApp, useInput, useStdout } from "ink";
 import type { PinAiClient, PinAiModel } from "./client.js";
-import { runAgent } from "./agent.js";
+import { runAgent } from "./opencode/agent.js";
 import { commandCompletions, commandHelp, completionDescription, effortLabels, effortSelection, modelSelection, modelsText } from "./commands.js";
 import type { PermissionMode } from "./permissions.js";
 import { forkSession, listSessions, loadSession, resetSession, resumeSession, saveSession, sessionTitle, SessionConflictError, type Session } from "./session.js";

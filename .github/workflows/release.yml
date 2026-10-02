@@ -48,9 +48,7 @@ jobs:
           - os: macos-14
             node: "22"
           - os: macos-15-intel
-            # Node 20 cible macOS 10.15, contre macOS 11 pour Node 22.
-            # Il permet au paquet Intel de fonctionner sur les Mac plus anciens.
-            node: "20.19.5"
+            node: "22"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

@@ -11,14 +11,16 @@ import { findWorkspace } from "./workspace.js";
 import { VERSION } from "./version.js";
 import { doctor, updatePinCode } from "./maintenance.js";
 import { mcpSummary } from "./mcp.js";
-import { runAgent } from "./agent.js";
+import { runAgent } from "./opencode/agent.js";
 import { randomUUID } from "node:crypto";
 import type { Session } from "./session.js";
+import { engineVersion } from "./opencode/runtime.js";
 
 async function main() {
   const args = process.argv.slice(2);
   const command = args[0];
   if (command === "--version" || command === "-v" || command === "version") { process.stdout.write(`${VERSION}\n`); return; }
+  if (command === "engine") { process.stdout.write(`OpenCode ${await engineVersion()}\n`); return; }
   const config = await loadConfig();
   if (command === "doctor") { process.stdout.write(`${await doctor(config)}\n`); return; }
   if (command === "update") { process.stdout.write(`${await updatePinCode(config)}\n`); return; }

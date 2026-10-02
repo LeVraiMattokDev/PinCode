@@ -19,6 +19,25 @@ await cp(join(root, "node_modules", "keytar", "lib"), join(destination, "node_mo
 await cp(join(root, "node_modules", "keytar", "build"), join(destination, "node_modules", "keytar", "build"), { recursive: true });
 await copyFile(join(root, "node_modules", "keytar", "package.json"), join(destination, "node_modules", "keytar", "package.json"));
 await copyFile(join(root, "LICENSE"), join(destination, "LICENSE"));
+await cp(join(root, "third_party"), join(destination, "third_party"), { recursive: true });
+
+// Ship one self-contained upstream binary. Baseline x64 works without AVX2,
+// unlike the optimized binary selected for a developer's newer machine.
+const upstream = JSON.parse(await readFile(join(root, "third_party/opencode/upstream.json"), "utf8"));
+const enginePackage = JSON.parse(await readFile(join(root, "node_modules/opencode-ai/package.json"), "utf8"));
+if (enginePackage.version !== upstream.version) throw new Error("Version OpenCode différente de la source figée.");
+const enginePlatform = { win32: "windows", darwin: "darwin", linux: "linux" }[process.platform];
+const musl = process.platform === "linux" && !process.report.getReport().header.glibcVersionRuntime;
+const binaryPackage = `opencode-${enginePlatform}-${process.arch}${process.arch === "x64" ? "-baseline" : ""}${musl ? "-musl" : ""}`;
+const binaryManifest = JSON.parse(await readFile(join(root, "node_modules", binaryPackage, "package.json"), "utf8"));
+if (binaryManifest.version !== upstream.version) throw new Error("Version du binaire OpenCode incorrecte.");
+const binarySource = join(root, "node_modules", binaryPackage, "bin", process.platform === "win32" ? "opencode.exe" : "opencode");
+const engineRoot = join(destination, "node_modules", "opencode-ai");
+await mkdir(join(engineRoot, "bin"), { recursive: true });
+await copyFile(binarySource, join(engineRoot, "bin", "opencode.exe"));
+await chmod(join(engineRoot, "bin", "opencode.exe"), 0o755);
+await writeFile(join(engineRoot, "package.json"), JSON.stringify({ name: "opencode-ai", version: upstream.version, bin: { opencode: "./bin/opencode.exe" }, license: "MIT" }));
+await copyFile(join(root, "third_party/opencode/LICENSE"), join(engineRoot, "LICENSE"));
 
 const packageJson = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 await writeFile(join(destination, "VERSION"), `${packageJson.version}\n`);
