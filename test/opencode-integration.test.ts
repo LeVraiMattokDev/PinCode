@@ -38,7 +38,7 @@ async function fixture(steps: ScriptStep[]) {
   const client = new PinAiClient({ baseUrl: `http://127.0.0.1:${address.port}`, clientId: "pincode-cli", telemetry: false }, async () => "test-only-token");
   const now = new Date().toISOString();
   const session: Session = { id: randomUUID(), workspace: directory, createdAt: now, updatedAt: now, assistantId: "test-model", messages: [] };
-  return { directory, received, failures, client, session, async close() { server.closeAllConnections(); await new Promise<void>((done) => server.close(() => done())); await rm(directory, { recursive: true, force: true }); } };
+  return { directory, received, failures, client, session, async close() { server.closeAllConnections(); await new Promise<void>((done) => server.close(() => done())); await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } };
 }
 
 test("OpenCode réel : lire, corriger, tester et terminer via PinAI et les outils protégés", { timeout: 90_000 }, async () => {

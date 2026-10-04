@@ -38,7 +38,7 @@ test("le terminal réel reprend l'historique, colle sans exécuter et conserve l
   const client = { models: async () => [], usage: async () => ({ remainingPercent: 70, resetAt: null }) } as unknown as PinAiClient;
   const instance = render(React.createElement(App, { client, workspace: "isolated-ui-project", initialMode: "read-only", storage }), { stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream, stderr: stdout as unknown as NodeJS.WriteStream, exitOnCtrlC: false, patchConsole: false, debug: true });
   try {
-    await delay(150);
+    await waitFor(() => frame.includes("Ancienne demande") && frame.includes("Ancienne réponse"));
     assert.match(frame, /Ancienne demande/);
     assert.match(frame, /Ancienne réponse/);
     stdin.write("\u001b[200~/rename Collage\r\nsur deux lignes\u001b[201~");

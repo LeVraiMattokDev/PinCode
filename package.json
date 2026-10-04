@@ -1,6 +1,6 @@
 {
   "name": "@pinai/pincode",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Agent de programmation PinAI basé sur le moteur OpenCode",
   "type": "module",
   "bin": {

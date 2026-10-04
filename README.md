@@ -4,6 +4,8 @@ PinCode est l’agent de programmation de PinAI dans le terminal. Il inspecte un
 
 ## Version 0.10 : préparer, réaliser et retrouver le résultat
 
+La version 0.10.1 utilise un port local distinct à chaque démarrage du moteur et attend l'arrêt de ses processus avant le nettoyage des fichiers temporaires sous Windows.
+
 `/plan <demande>` inspecte le projet en lecture seule et enregistre les décisions ainsi que les étapes proposées. `/plan` permet de les revoir après fermeture ou reprise de la session. `/build [instruction]` lance explicitement leur réalisation avec le modèle choisi et les permissions actuelles ; en mode `read-only`, il faut d'abord choisir `/mode workspace`. Une préparation interrompue se poursuit avec `/continue` et reste en lecture seule. Un plan n'est jamais exécuté automatiquement.
 
 `/task` retrouve maintenant le dernier bilan après redémarrage : résultat, état, fichiers et vérifications. Une tâche interrompue ou échouée conserve aussi son bilan et reste disponible avec `/continue`. Les anciennes sessions restent lisibles ; un fichier de session endommagé est conservé et `/new` crée une nouvelle session avec une copie de récupération.
@@ -15,7 +17,7 @@ Pour construire et tester une version portable dans son propre dossier, notammen
 ```bash
 npm run package:portable -- --versioned
 npm run check:portable -- --versioned
-# Exemple Linux : release/pincode-linux-x64-0.10.0/pincode
+# Exemple Linux : release/pincode-linux-x64-0.10.1/pincode
 ```
 
 ## Version 0.9 : suivi et reprise du travail

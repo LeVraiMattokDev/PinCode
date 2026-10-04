@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
+import { createServer } from "node:net";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { engineEnvironment, OPENCODE_VERSION } from "./config.js";
@@ -28,13 +29,29 @@ export async function engineVersion() {
 async function stop(proc: ChildProcess) {
   if (proc.exitCode !== null || proc.signalCode !== null) return;
   const closed = new Promise<void>((done) => proc.once("close", () => done()));
+  let treeClosed: Promise<void> = Promise.resolve();
   if (process.platform === "win32" && proc.pid) {
     const killer = spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    treeClosed = new Promise<void>((done) => killer.once("close", () => done()));
     killer.once("error", () => proc.kill());
   } else proc.kill("SIGTERM");
   const force = setTimeout(() => proc.kill("SIGKILL"), 2000);
-  try { await withAbort(closed, AbortSignal.timeout(5000)); } catch { /* Process already being terminated. */ }
+  try { await withAbort(Promise.all([closed, treeClosed]), AbortSignal.timeout(5000)); } catch { /* Process already being terminated. */ }
   finally { clearTimeout(force); }
+}
+
+async function availablePort() {
+  // Upstream --port=0 prefers 4096. Give each engine a fresh OS-selected port
+  // so cancelled HTTP connections cannot be reused against its replacement.
+  const reservation = createServer();
+  await new Promise<void>((done, reject) => {
+    reservation.once("error", reject);
+    reservation.listen({ host: "127.0.0.1", port: 0, exclusive: true }, done);
+  });
+  const address = reservation.address();
+  await new Promise<void>((done, reject) => reservation.close((error) => error ? reject(error) : done()));
+  if (!address || typeof address === "string") throw new Error("Impossible de choisir le port du moteur OpenCode.");
+  return address.port;
 }
 
 export class EngineHttpError extends Error {
@@ -57,7 +74,7 @@ export async function startEngine(options: { directory: string; workspace: strin
   const close = () => closePromise ??= (async () => {
     options.signal?.removeEventListener("abort", onAbort);
     if (proc) await stop(proc);
-    await rm(temporary, { recursive: true, force: true });
+    await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   })();
   try {
     await promisify(execFile)("git", ["init", "--quiet", "--template=", engineWorkspace], { timeout: 10_000, windowsHide: true });
@@ -67,8 +84,9 @@ export async function startEngine(options: { directory: string; workspace: strin
     const head = Buffer.alloc(2);
     try { await file.read(head, 0, 2, 0); } finally { await file.close(); }
     const prefix = head.toString() === "#!";
+    const port = await availablePort();
     options.signal?.throwIfAborted();
-    proc = spawn(prefix ? process.execPath : executable, [...(prefix ? [executable] : []), "serve", "--hostname=127.0.0.1", "--port=0"], {
+    proc = spawn(prefix ? process.execPath : executable, [...(prefix ? [executable] : []), "serve", "--hostname=127.0.0.1", `--port=${port}`], {
       cwd: engineWorkspace, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
       env: engineEnvironment(options.directory, temporary, options.config, password),
     });
@@ -94,8 +112,7 @@ export async function startEngine(options: { directory: string; workspace: strin
       const bounded = deadline(signal, path.endsWith("/message") && body ? 30 * 60_000 : 30_000);
       const response = await withAbort(fetch(`${url}${path}`, {
         method: body === undefined ? "GET" : "POST", redirect: "error", signal: bounded,
-        // --port=0 prefers 4096 upstream. Do not reuse sockets across engine
-        // restarts: undici may otherwise reuse a connection to the old process.
+        // Close each request's connection before the engine is stopped.
         headers: { Authorization: authorization, "Content-Type": "application/json", Connection: "close", "x-opencode-directory": encodeURIComponent(engineWorkspace) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }), bounded);

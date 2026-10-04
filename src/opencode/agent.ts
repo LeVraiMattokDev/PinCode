@@ -214,6 +214,6 @@ export async function runAgent(client: PinAiClient, session: Session, prompt: st
     await engine?.close();
     await bridge?.close();
     await externalTools.close();
-    if (ephemeral) { delete session.opencodeSessionId; await rm(ephemeral, { recursive: true, force: true }); }
+    if (ephemeral) { delete session.opencodeSessionId; await rm(ephemeral, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   }
 }
